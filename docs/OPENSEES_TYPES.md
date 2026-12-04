@@ -22,6 +22,8 @@ planned order for adding the rest.
 | Viscous damper | `twoNodeLink` + `uniaxialMaterial ViscousDamper` | Axial Maxwell damper |
 | Oil damper | `twoNodeLink` + `uniaxialMaterial BilinearOilDamper` | Relief-valve damper |
 | Shell | `ShellMITC4` | 4-node elastic shell |
+| 3D Brick (`brick`, `bbar_brick`, `ssp_brick`) | `stdBrick`, `bbarBrick`, `SSPbrick` + `nDMaterial ElasticIsotropic` | 8-node linear hexahedral solid (3 DOF/node) |
+| 3D Tetrahedron (`tet`) | `FourNodeTetrahedron` + `nDMaterial ElasticIsotropic` | 4-node linear tetrahedral solid (3 DOF/node) |
 | Point spring | `zeroLength` + `Elastic` | Linear spring support |
 | Nonlinear point spring | `zeroLength` + `MultiLinear` | Symmetric force-deformation backbone |
 | Tension-only spring | `zeroLength` + `Elastic`/`MultiLinear` + `TensionOnly` | Linear or curved |
@@ -64,8 +66,9 @@ require additional sections, materials, beam integrations or transformations.
 - `ASDShellQ4`, `ASDShellT3`
 - `FourNodeQuad`, `quad`, `tri31`
 - `SSPquad`, `SSPbrick`
-- `brick8n`, `brick20n`, `brickUP`, `brick20nUP`
-- `PML3D`, `PML2D` and the PML variants
+- `stdBrick`, `bbarBrick`, `20NodeBrick`, `FourNodeTetrahedron`, `TenNodeTetrahedron`
+- `brickUP`, `bbarBrickUP`, `SSPbrickUP`, `20_8_BrickUP`
+- `PML`, `PML3DVISCOUS` and the PML variants
 
 ### Contact and interface
 

@@ -1776,6 +1776,207 @@ except ValueError as exc:
           f"({str(exc).splitlines()[-1][:60]})")
 del win.project.nodes[orphan]
 
+print("== 3D solid elements UI & workflows ==")
+from app.wizard_dialog import StructureWizard
+from app.results import ResultsDialog
+
+# ElementDialog solid choices
+edlg = dialogs.ElementDialog(win.project, [1, 2, 3, 4, 5, 6, 7, 8])
+brick_idx = edlg.kind.findData("brick")
+edlg.kind.setCurrentIndex(brick_idx)
+check("ElementDialog brick hides section", not edlg.sec.isVisible())
+check("ElementDialog brick spec", edlg.spec()["kind"] == "brick" and len(edlg.spec()["nodes"]) == 8)
+tet_idx = edlg.kind.findData("tet")
+edlg.kind.setCurrentIndex(tet_idx)
+check("ElementDialog tet spec", edlg.spec()["kind"] == "tet")
+
+# Solid block wizard dialog + generation + viewport paint & hit + properties
+swiz = StructureWizard(win.project, "solid_block")
+swiz.solid_kind.setCurrentIndex(swiz.solid_kind.findData("bbar_brick"))
+swiz.nx.setValue(2); swiz.ny.setValue(1); swiz.nz.setValue(1)
+swiz_spec = swiz.spec()
+check("Solid wizard spec", swiz_spec["kind"] == "solid_block" and swiz_spec["solid_kind"] == "bbar_brick")
+
+win.project = default_project()
+win.viewport.set_project(win.project)
+wizards.generate(win.project, swiz_spec)
+win.viewport.set_project(win.project)
+win.viewport.fit()
+win.viewport.grab()  # triggers paintEvent with solid elements
+win.viewport.show_extruded = True
+win.viewport.grab()  # triggers _draw_extruded with solid elements
+win.viewport.show_extruded = False
+win.viewport.select_elements([1])
+win._on_selection()
+check("Properties panel shows solid volume", "Volume" in win.el_info.text() and not win.el_sec.isEnabled())
+
+# TablesDialog round-trip preserves 8-node brick
+td_solid = TablesDialog(win.project)
+p_solid_rt = td_solid._collect()
+check("TablesDialog preserves 8-node brick",
+      len(p_solid_rt.elements) == 2 and len(p_solid_rt.elements[1].nodes) == 8
+      and p_solid_rt.elements[1].kind == "bbar_brick")
+
+# ResultsDialog displays Solid Stresses tab
+sres = opsgen.run_static(win.project, "DL")
+rdlg = ResultsDialog(win.project, static=sres, scenario="DL")
+tab_names = [rdlg.tabs.tabText(i) for i in range(rdlg.tabs.count())]
+check("ResultsDialog shows Solid Stresses tab", "Solid Stresses" in tab_names, f"({tab_names})")
+
+print("== HollowDodecagon & CSA S6-19 Steel Design UI ==")
+from app.steel_design_dialog import ElementDesignReportDialog, SteelDesignDialog
+
+# 1. SectionDialog HollowDodecagon + preset
+win.project = default_project()
+win.viewport.set_project(win.project)
+sdlg = dialogs.SectionDialog(win.project, win)
+sdlg.start_new()
+idx_dd = sdlg.shape.findData("HollowDodecagon")
+check("SectionDialog has HollowDodecagon", idx_dd >= 0)
+sdlg.shape.setCurrentIndex(idx_dd)
+check("SectionDialog shows dodecagon preset", not sdlg.dodecagon_preset.isHidden())
+sdlg.dodecagon_preset.setCurrentIndex(1)  # 400 A/F x 9.5 mm
+check("SectionDialog preset sets D=400, t=9.5",
+      abs(sdlg.current.d - 400.0) < 1e-6 and abs(sdlg.current.t - 9.5) < 1e-6)
+check("SectionDialog HollowDodecagon A=11928.29",
+      abs(sdlg.current.A - 11928.29) < 0.2, f"({sdlg.current.A:.2f})")
+sdlg.close()
+
+# 2. Build a 2-element steel dodecagon cantilever pole in MainWindow
+p_sd = default_project()
+p_sd.materials[1].fy = 0.300
+p_sd.sections[1] = Section(1, "Dodec 400x9.5", "HollowDodecagon", d=400.0, t=9.5)
+p_sd.sections[1].compute()
+p_sd.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_sd.nodes[2] = Node(2, 0.0, 0.0, 2000.0)
+p_sd.nodes[3] = Node(3, 0.0, 0.0, 4000.0)
+p_sd.elements[1] = Element(1, "beam", [1, 2], 1, 1, vecxz=[1.0, 0.0, 0.0])
+p_sd.elements[2] = Element(2, "beam", [2, 3], 1, 1, vecxz=[1.0, 0.0, 0.0])
+from app.model import LoadCase, NodalLoad
+p_sd.cases["W00N"] = LoadCase("W00N", "Wind")
+p_sd.cases["W00T"] = LoadCase("W00T", "Wind")
+p_sd.nodal_loads.append(NodalLoad(1, 3, "DL", [0.0, 0.0, -50.0, 0.0, 0.0, 0.0]))
+p_sd.nodal_loads.append(NodalLoad(2, 3, "W00N", [25.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+p_sd.nodal_loads.append(NodalLoad(3, 3, "W00T", [0.0, 12.0, 0.0, 0.0, 0.0, 0.0]))
+win.project = p_sd
+win._set_locked(False)
+win.viewport.set_project(win.project)
+win.refresh_all()
+
+# 3. Open SteelDesignDialog, generate combos, run check, verify table + viewport + context menu
+win.open_steel_design()
+sdd = win.steel_design_dialog
+check("SteelDesignDialog opened", sdd is not None and sdd.isVisible())
+sdd._generate_combos()
+check("SteelDesignDialog generated ULS/SLS combos", len(win.project.combos) >= 20,
+      f"({len(win.project.combos)})")
+sdd._run_check()
+check("MainWindow stored steel_design_results",
+      win.steel_design_results is not None and len(win.steel_design_results.elements) == 2)
+check("SteelDesignDialog table populated", sdd.table.rowCount() == 2)
+check("Viewport shows D/C ratios",
+      win.viewport.show_design_ratios and len(win.viewport.design_ratios) == 2)
+win.viewport.grab()  # wireframe D/C paintEvent
+win.viewport.show_extruded = True
+win.viewport.grab()  # extruded D/C paintEvent
+win.viewport.show_extruded = False
+
+# 4. Element report dialog from table
+sdd.table.selectRow(0)
+check("Report button enabled on row select", sdd.report_btn.isEnabled())
+rep_dlg = ElementDesignReportDialog(win.steel_design_results.elements[1],
+                                    win.steel_design_results.config, win)
+check("ElementDesignReportDialog renders HTML",
+      "CSA S6-19" in rep_dlg.browser.toPlainText() and "Element 1" in rep_dlg.browser.toPlainText())
+rep_dlg.close()
+
+# 5. Context menu includes CSA S6-19 Design Report for checked element
+captured_actions = []
+orig_qmenu = mainwindow.QMenu
+class _FakeMenu(orig_qmenu):
+    def exec(self, *a, **k):
+        captured_actions.extend(act.text() for act in self.actions())
+        return None
+mainwindow.QMenu = _FakeMenu
+try:
+    win._viewport_context_menu("element", 1, win.viewport.rect().center())
+finally:
+    mainwindow.QMenu = orig_qmenu
+check("Context menu has CSA S6-19 Design Report action",
+      any("CSA S6-19 Design Report" in t for t in captured_actions),
+      f"({captured_actions})")
+sdd.close()
+
+print("== Draw Shell & Draw Solid UI ==")
+win._set_locked(False)
+node_elem_actions = [b.defaultAction()
+                     for b in win.ribbon._pages[2].findChildren(QToolButton)]
+check("Node/Element tab has Draw Truss, Draw Shell and Draw Solid",
+      win.a_draw_truss in node_elem_actions
+      and win.a_draw_shell in node_elem_actions
+      and win.a_draw_solid in node_elem_actions)
+
+p_tr = default_project()
+p_tr.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_tr.nodes[2] = Node(2, 1000.0, 0.0, 0.0)
+win.project = p_tr
+win.viewport.set_project(win.project)
+win.a_draw_truss.setChecked(True)
+check("Draw Truss mode sets 2-node truss",
+      win.viewport.draw_element_mode and win.viewport.draw_mode_kind == "truss"
+      and win.viewport.draw_required_nodes == 2
+      and not win.draw_truss_behavior.isHidden())
+win.draw_truss_behavior.setCurrentIndex(win.draw_truss_behavior.findData("tension"))
+win._draw_element_between(1, 2)
+tr_el = next(iter(win.project.elements.values()))
+check("Draw Truss creates tension-only truss element",
+      tr_el.kind == "truss" and tr_el.behavior == "tension")
+
+win.a_draw_shell.setChecked(True)
+check("Draw Shell mode sets 4-node shell",
+      win.viewport.draw_element_mode and win.viewport.draw_mode_kind == "shell"
+      and win.viewport.draw_required_nodes == 4
+      and not win.draw_thickness.isHidden() and win.draw_section.isHidden())
+
+p_draw = default_project()
+p_draw.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_draw.nodes[2] = Node(2, 1000.0, 0.0, 0.0)
+p_draw.nodes[3] = Node(3, 1000.0, 1000.0, 0.0)
+p_draw.nodes[4] = Node(4, 0.0, 1000.0, 0.0)
+p_draw.nodes[5] = Node(5, 0.0, 0.0, 1000.0)
+win.project = p_draw
+win.viewport.set_project(win.project)
+win._refresh_draw_combos()
+win._draw_multi_node_element("shell", [1, 2, 3, 4])
+check("Draw Shell creates 4-node shell element",
+      len(win.project.elements) == 1
+      and next(iter(win.project.elements.values())).kind == "shell"
+      and next(iter(win.project.elements.values())).nodes == [1, 2, 3, 4])
+
+win.a_draw_solid.setChecked(True)
+check("Draw Solid unchecks Draw Shell and sets 8-node brick",
+      not win.a_draw_shell.isChecked() and win.viewport.draw_element_mode
+      and win.viewport.draw_required_nodes == 8
+      and not win.draw_solid_kind.isHidden())
+win.draw_solid_kind.setCurrentIndex(win.draw_solid_kind.findData("tet"))
+check("Draw Solid switching to tet sets 4 nodes",
+      win.viewport.draw_mode_kind == "tet" and win.viewport.draw_required_nodes == 4)
+
+win.viewport.draw_nodes = [1, 2, 3]
+QTest.keyClick(win.viewport, Qt.Key_Backspace)
+check("Backspace removes last picked draw node", win.viewport.draw_nodes == [1, 2])
+win.viewport.grab()  # renders multi-node drawing preview
+
+win._draw_multi_node_element("tet", [1, 3, 2, 5])  # inverted order -> auto-flipped
+tet_el = win.project.elements[2]
+check("Draw Solid creates positive-volume tet",
+      tet_el.kind == "tet" and win.project.element_signed_volume(tet_el) > 0)
+
+QTest.keyClick(win.viewport, Qt.Key_Escape)
+check("Escape cancels Draw Solid mode",
+      not win.viewport.draw_element_mode and not win.a_draw_solid.isChecked()
+      and win.draw_dock.isHidden())
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

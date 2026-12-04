@@ -949,6 +949,220 @@ chain2 = beam_chain_from_project(chain_project, [1, 2])
 check("live load beam chain intermediate support",
       1 if chain2 and len(chain2[0]) == 2 else 0, 1, 0)
 
+print("== 3D solid elements (bricks & tetrahedra) ==")
+from app import tcl as tcl_mod, wizards as wizards_mod
+
+def _uniaxial_brick_project(kind: str):
+    p = default_project()
+    p.materials[1].E = 30.0
+    p.materials[1].nu = 0.2
+    p.materials[1].rho = 2.4e-9
+    L = 1000.0
+    coords = [
+        (0, 0, 0), (L, 0, 0), (L, L, 0), (0, L, 0),
+        (0, 0, L), (L, 0, L), (L, L, L), (0, L, L),
+    ]
+    # Uniaxial compression with Poisson expansion free:
+    # node 1 fixed XYZ; node 2 fixed YZ; node 3 fixed Z; node 4 fixed XZ.
+    sup = {
+        1: [True, True, True, False, False, False],
+        2: [False, True, True, False, False, False],
+        3: [False, False, True, False, False, False],
+        4: [True, False, True, False, False, False],
+    }
+    for i, c in enumerate(coords, 1):
+        p.nodes[i] = Node(i, *c, support=sup.get(i, [False] * 6))
+    p.elements[1] = Element(1, kind, [1, 2, 3, 4, 5, 6, 7, 8], 1, 1)
+    p.cases["DL"] = LoadCase("DL")
+    for n in (5, 6, 7, 8):
+        p.nodal_loads.append(NodalLoad(p.next_load(), n, "DL", [0, 0, -25.0, 0, 0, 0]))
+    return p
+
+for bkind in ("brick", "bbar_brick", "ssp_brick"):
+    pb = _uniaxial_brick_project(bkind)
+    rb = opsgen.run_static(pb, "DL")
+    uz_want = -100.0 * 1000.0 / (30.0 * 1000.0 * 1000.0)
+    check(f"{bkind} uniaxial displacement", rb.displacements[5][2], uz_want, 1e-5)
+    rz_sum = sum(rb.reactions[i][2] for i in (1, 2, 3, 4))
+    check(f"{bkind} reaction sum", rz_sum, 100.0, 1e-5)
+    check(f"{bkind} stress szz", rb.element_forces[1][2], -100.0 / 1e6, 1e-5)
+
+# Tetrahedra uniaxial compression on 5-tet cube (check equilibrium & volume-weighted stress)
+ptet = default_project()
+ptet.materials[1].E = 30.0
+ptet.materials[1].nu = 0.2
+ptet.materials[1].rho = 2.4e-9
+wizards_mod.generate(ptet, {
+    "kind": "solid_block", "solid_kind": "tet", "mat": 1,
+    "lx": 1000.0, "ly": 1000.0, "lz": 1000.0,
+    "nx": 1, "ny": 1, "nz": 1, "base_support": "none",
+})
+for tag, node in ptet.nodes.items():
+    if abs(node.z) < 1e-6:
+        node.support = [
+            abs(node.x) < 1e-6,
+            abs(node.y) < 1e-6,
+            True, False, False, False,
+        ]
+    else:
+        ptet.nodal_loads.append(NodalLoad(ptet.next_load(), tag, "DL", [0, 0, -25.0, 0, 0, 0]))
+ptet.self_weight.clear()
+rtet = opsgen.run_static(ptet, "DL")
+check("tet reaction sum", sum(rtet.reactions[t][2] for t in ptet.nodes), 100.0, 1e-5)
+total_tet_vol = sum(ptet.element_volume(e) for e in ptet.elements.values())
+avg_tet_szz = sum(ptet.element_volume(e) * rtet.element_forces[eid][2]
+                  for eid, e in ptet.elements.items()) / total_tet_vol
+check("tet volume-avg stress szz", avg_tet_szz, -100.0 / 1e6, 1e-5)
+
+# Solid block wizard (brick + tet): positive volume, total volume, static self-weight, modal
+for skind, expected_elems in (("brick", 16), ("tet", 80)):
+    pw = default_project()
+    pw.materials[1].E = 30.0
+    pw.materials[1].nu = 0.2
+    pw.materials[1].rho = 2.4e-9
+    nc, ec = wizards_mod.generate(pw, {
+        "kind": "solid_block", "solid_kind": skind, "mat": 1,
+        "lx": 4000.0, "ly": 2000.0, "lz": 2000.0,
+        "nx": 4, "ny": 2, "nz": 2, "base_support": "fixed",
+    })
+    check(f"solid_block {skind} counts", ec, expected_elems, 0)
+    check(f"solid_block {skind} positive jacobian",
+          1 if all(pw.element_signed_volume(e) > 0 for e in pw.elements.values()) else 0, 1, 0)
+    check(f"solid_block {skind} total volume",
+          sum(pw.element_volume(e) for e in pw.elements.values()), 1.6e10, 1e-6)
+    rw = opsgen.run_static(pw, "DL")
+    check(f"solid_block {skind} static self weight", 1 if rw.max_disp > 0 else 0, 1, 0)
+    mw = opsgen.run_modal(pw, 3)
+    check(f"solid_block {skind} modal frequencies",
+          1 if len(mw.modes) == 3 and mw.modes[0].frequency > 0 else 0, 1, 0)
+
+# Mixed model: 6-DOF cantilever beam attached to top corner of 3-DOF brick block
+pmix = _uniaxial_brick_project("brick")
+for i in (1, 2, 3, 4):
+    pmix.nodes[i].support = [True, True, True, False, False, False]
+pmix.nodes[5].support = [False, False, False, True, True, True]
+pmix.nodes[9] = Node(9, 0.0, 0.0, 3000.0)
+pmix.elements[2] = Element(2, "beam", [5, 9], 1, 1, vecxz=[1.0, 0.0, 0.0])
+pmix.nodal_loads = [NodalLoad(1, 9, "DL", [5.0, 0.0, -20.0, 0.0, 0.0, 0.0])]
+rmix = opsgen.run_static(pmix, "DL")
+check("mixed solid+beam static solves",
+      1 if rmix.displacements[9][0] > 0 and rmix.displacements[9][0] > rmix.displacements[5][0] else 0,
+      1, 0)
+mmix = opsgen.run_modal(pmix, 3)
+check("mixed solid+beam modal solves", 1 if len(mmix.modes) == 3 and mmix.modes[0].frequency > 0 else 0, 1, 0)
+
+# Tcl export + import round-trip for brick and tet
+tcl_text = opsgen.export_tcl(ptet)
+ptet_imp, tcl_warn = tcl_mod.import_text(tcl_text)
+check("tcl round-trip tet element count", len(ptet_imp.elements), len(ptet.elements), 0)
+check("tcl round-trip tet kind", 1 if all(e.kind == "tet" for e in ptet_imp.elements.values()) else 0, 1, 0)
+tcl_brick = opsgen.export_tcl(_uniaxial_brick_project("ssp_brick"))
+pbrick_imp, _ = tcl_mod.import_text(tcl_brick)
+check("tcl round-trip ssp_brick kind", pbrick_imp.elements[1].kind == "ssp_brick", 1, 0)
+
+# --------------------------------------------------------------------------- #
+# Hollow Dodecagon Section & CSA S6-19 Steel Design Check
+# --------------------------------------------------------------------------- #
+from app import section_property as secprop_mod
+from app import steel_design as sdesign_mod
+from app.model import Material
+
+dodec_refs = [
+    ("400x9.5", 400.0, 9.5, 11928.29, 232947800.0, 454737141.0),
+    ("350x9.5", 350.0, 9.5, 10400.98, 154464194.0, 301473166.0),
+    ("350x8",   350.0, 8.0,  8797.31, 131771294.0, 257242080.0),
+    ("200x8",   200.0, 8.0,  4938.84,  23343283.0,  45516345.0),
+    ("160x8",   160.0, 8.0,  3909.91,  11594100.0,  22583667.0),
+]
+for label, d_af, t_w, ref_a, ref_i, ref_j in dodec_refs:
+    sec_d = Section(1, label, "HollowDodecagon", d=d_af, t=t_w)
+    sec_d.compute()
+    check(f"HollowDodecagon {label} A", sec_d.A, ref_a, 1e-3)
+    check(f"HollowDodecagon {label} Iy", sec_d.Iy, ref_i, 1e-4)
+    check(f"HollowDodecagon {label} J", sec_d.J, ref_j, 1e-4)
+    outer, inner = sec_d.outline()
+    check(f"HollowDodecagon {label} outline pts", 1 if (len(outer) == 12 and inner and len(inner) == 12) else 0, 1, 0)
+    rec = sdesign_mod.infer_hollow_dodecagon(sec_d.A, sec_d.Iy)
+    check(f"infer_hollow_dodecagon {label} D", rec[0] if rec else 0.0, d_af, 1e-4)
+    check(f"infer_hollow_dodecagon {label} t", rec[1] if rec else 0.0, t_w, 1e-4)
+    spp = secprop_mod.compute_section_properties("HollowDodecagon", {"d": d_af, "t": t_w}, use_fem=False)
+    check(f"SectionPropertyPro HollowDodecagon {label} A", spp.A, ref_a, 1e-3)
+    check(f"SectionPropertyPro HollowDodecagon {label} Ix", spp.Ix, ref_i, 1e-4)
+    fibs = opsgen._section_fiber_mesh(sec_d)
+    check(f"HollowDodecagon {label} fiber mesh", 1 if len(fibs) > 10 else 0, 1, 0)
+
+# CSA S6-19 Parsons Spreadsheet Benchmark Verification (Col 1-I, Tie 281-I, Arm 146-J, Brace 348-J)
+def _bench_dodec_check(d_af, t_w, l_bay, k_fac, n_kn, vy_kn, vz_kn, my_knm, mz_knm):
+    sec_b = Section(1, f"Dodec {d_af}x{t_w}", "HollowDodecagon", d=d_af, t=t_w)
+    sec_b.compute()
+    sp = sdesign_mod.extract_steel_section_props(sec_b, 300.0)
+    kl_r = k_fac * l_bay / sp.ry
+    lam = (kl_r / math.pi) * math.sqrt(300.0 / 200000.0)
+    tr = 0.95 * sp.A * 0.300
+    cr = 0.90 * sp.A * 0.300 * (1.0 + lam ** (2.0 * 1.34)) ** (-1.0 / 1.34)
+    ce = (math.pi ** 2) * 200.0 * sp.Iy / ((k_fac * l_bay) ** 2)
+    mr = 0.95 * 300.0 * sp.Sy * 1e-6
+    vr = 0.95 * sp.Avy * 0.577 * 0.300
+    return sdesign_mod.evaluate_end_forces(
+        "I", "BENCH", (n_kn, vy_kn, vz_kn, 0.0, my_knm, mz_knm), (0.0,) * 6,
+        Tr_kN=tr, Cr_kN=cr, Cey_kN=ce, Cez_kN=ce, Mry_kNm=mr, Mrz_kNm=mr,
+        Vry_kN=vr, Vrz_kN=vr, is_tubular_shear=True,
+    )
+
+check("CSA S6-19 Col 1-I D/C",
+      _bench_dodec_check(400.0, 9.5, 1800.0, 1.0, -1376.26, 73.7679, 68.1053, 104.42836, 125.67742).max_dc,
+      1.154297, 2e-3)
+check("CSA S6-19 Tie 281-I D/C",
+      _bench_dodec_check(160.0, 8.0, 1480.0, 1.0, 0.118336, 76.060206, 19.185622, 10.232005, 37.955633).max_dc,
+      1.207920, 2e-3)
+check("CSA S6-19 Arm 146-J D/C",
+      _bench_dodec_check(350.0, 9.5, 2250.0, 1.0, -661.546662, 53.545070, 54.676006, -117.759996, -125.626575).max_dc,
+      1.251673, 2e-3)
+check("CSA S6-19 Brace 348-J D/C",
+      _bench_dodec_check(160.0, 8.0, 2657.4, 1.0, -657.635911, -1.282684, -3.016406, 4.506226, 6.187321).max_dc,
+      1.074824, 2e-3)
+
+# CSA S6-19 Sign Pole Load Combo Generator + End-to-End Check with Collinear Bays
+p_pole = default_project()
+p_pole.materials[1] = Material(1, "Steel 300W", "Elastic", 200.0, 0.3, 7.85e-9, fy=0.300)
+p_pole.sections[1] = Section(1, "400x9.5", "HollowDodecagon", d=400.0, t=9.5)
+p_pole.sections[1].compute()
+p_pole.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_pole.nodes[2] = Node(2, 0.0, 0.0, 2000.0)
+p_pole.nodes[3] = Node(3, 0.0, 0.0, 4000.0)
+p_pole.elements[1] = Element(1, "beam", [1, 2], 1, 1, vecxz=[1.0, 0.0, 0.0])
+p_pole.elements[2] = Element(2, "beam", [2, 3], 1, 1, vecxz=[1.0, 0.0, 0.0])
+for cname, ckind in (("DL", "Dead"), ("DL_CONC", "Dead"),
+                     ("W00N", "Wind"), ("W00T", "Wind"), ("W00X", "Wind"),
+                     ("ICE15", "Dead"), ("W15N", "Wind"), ("W15T", "Wind"), ("W15X", "Wind"),
+                     ("ICE31", "Dead"), ("W31N", "Wind"), ("W31T", "Wind"), ("W31X", "Wind")):
+    p_pole.cases[cname] = LoadCase(cname, ckind)
+p_pole.self_weight["DL"] = 1.0
+p_pole.nodal_loads.append(NodalLoad(1, 3, "DL_CONC", [0.0, 0.0, -15.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(2, 3, "W00N", [20.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(3, 3, "W00T", [0.0, 10.0, 0.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(4, 3, "W00X", [15.0, 15.0, 0.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(5, 3, "ICE15", [0.0, 0.0, -5.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(6, 3, "W15N", [12.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(7, 3, "ICE31", [0.0, 0.0, -8.0, 0.0, 0.0, 0.0]))
+p_pole.nodal_loads.append(NodalLoad(8, 3, "W31N", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+
+spec_pole = sdesign_mod.detect_s6_19_cases(p_pole)
+combos_pole = sdesign_mod.generate_s6_19_sign_pole_combos(spec_pole)
+for c in combos_pole:
+    p_pole.combos[c.name] = c
+uls_names = [c.name for c in combos_pole if not c.name.startswith("SLS_")]
+check("CSA S6-19 combo count (4x30 ULS + 10 SLS)", len(combos_pole), 130, 0)
+
+cfg_pole = sdesign_mod.DesignConfig(combos=uls_names[:12], fy_mpa=300.0)
+res_pole = sdesign_mod.run_csa_s6_19_check(p_pole, cfg_pole)
+check("Pole design check element count", len(res_pole.elements), 2, 0)
+check("Pole collinear cantilever bay L", res_pole.elements[1].L_bay_mm, 4000.0, 1e-6)
+check("Pole cantilever K=2.0", res_pole.elements[1].Ky, 2.0, 1e-6)
+html_rep = sdesign_mod.format_element_report_html(res_pole.elements[1], cfg_pole)
+check("HTML report contains CSA S6-19 & Elem 1",
+      1 if ("Element 1" in html_rep and "CSA S6-19" in html_rep) else 0, 1, 0)
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

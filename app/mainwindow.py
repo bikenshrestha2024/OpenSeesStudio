@@ -30,15 +30,17 @@ from .groundmotion_dialog import GroundMotionCatalogDialog
 from .hinges import AssignHingesDialog, HingeLibraryDialog
 from .hinge_catalog import (MATERIALS as HINGE_MATERIALS,
                             SPRING_HINGE_MATERIALS)
-from .model import (BoundaryConstraint, DEVICE_KINDS, Element, LoadCase,
-                    LiveLoadCase,
-                    LoadCombination, Material, NodalLoad, Node, Project, Section,
+from .model import (BRICK_KINDS, BoundaryConstraint, DEVICE_KINDS, Element,
+                    LoadCase, LiveLoadCase, LoadCombination, Material,
+                    NodalLoad, Node, Project, SOLID_KINDS, SOLID_LABELS,
+                    TET_KINDS, Section, flip_solid_nodes,
                     SPRING_DOFS, SpringSupport, default_project, fmt)
 from .pushover import PushoverResultsDialog
 from .ribbon import Ribbon
 from .results import ResultsDialog
 from .resultsview import ResultsPanel
 from .response_spectrum import ResponseSpectrumDialog, ResponseSpectrumResultsDialog
+from .steel_design_dialog import ElementDesignReportDialog, SteelDesignDialog
 from .tables import TablesDialog
 from .timehistory import TimeHistoryResultsDialog
 from .toolbar_dialog import ToolbarCustomizeDialog
@@ -194,6 +196,8 @@ class MainWindow(QMainWindow):
         self.time_history_dialog = None
         self.time_history_step_scenario = ""
         self.response_spectrum_dialog = None
+        self.steel_design_results = None
+        self.steel_design_dialog = None
         self.static_cache: Dict[str, opsgen.StaticResults] = {}
         self.results_scenario = ""
         self.model_locked = False
@@ -302,6 +306,9 @@ class MainWindow(QMainWindow):
         self.a_moment_curvature = self._act(
             "Moment Curvature", "curvature", self.moment_curvature, "",
             "Create a moment-rotation backbone for pushover and nonlinear time history")
+        self.a_steel_design = self._act(
+            "Steel Design", "steel_design", self.open_steel_design, "",
+            "CSA S6-19 steel section design check, load combinations and D/C ratios")
         self.a_live_load = self._act(
             "Live Load Case", "case", self.live_load, "",
             "Define a moving-load case from a saved vehicle and lane")
@@ -346,6 +353,24 @@ class MainWindow(QMainWindow):
             checkable=True)
         self.a_draw_element.triggered.disconnect()
         self.a_draw_element.toggled.connect(self.toggle_draw_element)
+        self.a_draw_truss = self._act(
+            "Draw Truss", "draw_truss", self.toggle_draw_truss, "",
+            "Draw truss elements by clicking from one node to another",
+            checkable=True)
+        self.a_draw_truss.triggered.disconnect()
+        self.a_draw_truss.toggled.connect(self.toggle_draw_truss)
+        self.a_draw_shell = self._act(
+            "Draw Shell", "draw_shell", self.toggle_draw_shell, "",
+            "Click four corner nodes in the viewport to draw a ShellMITC4 element",
+            checkable=True)
+        self.a_draw_shell.triggered.disconnect()
+        self.a_draw_shell.toggled.connect(self.toggle_draw_shell)
+        self.a_draw_solid = self._act(
+            "Draw Solid", "draw_solid", self.toggle_draw_solid, "",
+            "Click nodes in the viewport to draw an 8-node brick or 4-node tetrahedron",
+            checkable=True)
+        self.a_draw_solid.triggered.disconnect()
+        self.a_draw_solid.toggled.connect(self.toggle_draw_solid)
         self.a_wiz_frame2d = self._act(
             "2D Frame", "frame2d", lambda *_: self.run_wizard("frame2d"), "",
             "Generate a 2D moment frame from bays, storeys and sections")
@@ -361,6 +386,10 @@ class MainWindow(QMainWindow):
         self.a_wiz_bridge = self._act(
             "Girder Bridge", "bridge", lambda *_: self.run_wizard("bridge"), "",
             "Generate a multi-span concrete or steel girder bridge grillage")
+        self.a_wiz_solid = self._act(
+            "Solid Block", "solid_block",
+            lambda *_: self.run_wizard("solid_block"), "",
+            "Generate a 3D meshed solid block using bricks or tetrahedra")
         self.a_copy = self._act("Copy / Move", "copy", self.copy_move, "C")
         self.a_subdivide = self._act("Subdivide", "subdivide", self.subdivide, "",
                                      "Split selected beam or truss elements into "
@@ -578,6 +607,7 @@ class MainWindow(QMainWindow):
         self.a_about = self._act("About", "about", self.about, "")
 
         self.edit_actions = (self.a_nodes, self.a_elements, self.a_draw_element,
+                             self.a_draw_truss, self.a_draw_shell, self.a_draw_solid,
                              self.a_wiz_frame2d, self.a_wiz_frame3d,
                              self.a_wiz_truss2d, self.a_wiz_truss3d, self.a_wiz_bridge,
                              self.a_copy, self.a_subdivide,
@@ -649,6 +679,7 @@ class MainWindow(QMainWindow):
         self.viewport.stop_animation()
         self.viewport.clear_diagrams()
         self.viewport.clear_reactions()
+        self.viewport.clear_design_ratios()
         self.viewport.set_show(show_deformed=False, show_loads=False,
                                show_node_labels=False, show_element_labels=False)
         for action, state in ((self.a_deformed, False),
@@ -739,14 +770,19 @@ class MainWindow(QMainWindow):
                                "Lock the model to protect analysis results (Ctrl+L).")
         for action in self.edit_actions:
             action.setEnabled(not locked)
-        if locked and self.a_draw_element.isChecked():
-            self.a_draw_element.setChecked(False)
+        if locked and (self.a_draw_element.isChecked()
+                       or self.a_draw_truss.isChecked()
+                       or self.a_draw_shell.isChecked()
+                       or self.a_draw_solid.isChecked()):
+            self._cancel_draw_mode()
         for widget in (self.nd_x, self.nd_y, self.nd_z, *self.nd_boxes, self.nd_apply,
                        self.el_mat, self.el_sec, self.el_vx, self.el_vy, self.el_vz,
                        self.el_apply):
             widget.setEnabled(not locked)
         if hasattr(self, "lock_label"):
             self.lock_label.setVisible(locked)
+        if getattr(self, "steel_design_dialog", None) is not None:
+            self.steel_design_dialog.set_locked(locked)
         if message:
             self._status(message)
         if changed:
@@ -829,6 +865,8 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_wiz_truss3d)
         group = page.add_group("Bridge wizard")
         group.add_large(self.a_wiz_bridge)
+        group = page.add_group("Solid wizard")
+        group.add_large(self.a_wiz_solid)
         group = page.add_group("Devices")
         group.add_large(self.a_bearing)
         group.add_large(self.a_isolator)
@@ -844,6 +882,9 @@ class MainWindow(QMainWindow):
         group = page.add_group("Elements")
         group.add_large(self.a_elements)
         group.add_large(self.a_draw_element)
+        group.add_large(self.a_draw_truss)
+        group.add_large(self.a_draw_shell)
+        group.add_large(self.a_draw_solid)
         group.add_large(self.a_subdivide)
         group = page.add_group("Modify")
         group.add_large(self.a_copy)
@@ -940,6 +981,7 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_beam_diagram)
         group.add_large(self.a_deformation)
         group.add_large(self.a_reactions)
+        group.add_large(self.a_steel_design)
         group = page.add_group("Model state")
         group.add_large(self.a_lock)
 
@@ -954,6 +996,7 @@ class MainWindow(QMainWindow):
         group = page.add_group("Design tools")
         group.add_large(self.a_section_props)
         group.add_large(self.a_moment_curvature)
+        group.add_large(self.a_steel_design)
         group = page.add_group("Scripting")
         group.add_large(self.a_console)
 
@@ -1595,18 +1638,46 @@ class MainWindow(QMainWindow):
         self.draw_panel = QWidget()
         draw_lay = QVBoxLayout(self.draw_panel)
         draw_lay.setContentsMargins(8, 8, 8, 8)
-        draw_lay.addWidget(dialogs.hint(
+        self.draw_hint = dialogs.hint(
             "Click a start node, then an end node. The end node becomes the "
-            "next start. Right-click, Esc or Finish ends the tool."))
+            "next start. Right-click, Esc or Finish ends the tool.")
+        draw_lay.addWidget(self.draw_hint)
         draw_form = QFormLayout()
         self.draw_material = QComboBox()
+        self.draw_section_label = QLabel("Section")
         self.draw_section = QComboBox()
+        self.draw_thickness_label = QLabel("Thickness")
+        self.draw_thickness = dialogs.spin(
+            UNITS.length(200.0), UNITS.length(1.0), UNITS.length(10000.0),
+            UNITS.length_decimals, UNITS.length(25.0), UNITS.length_unit)
+        self.draw_solid_kind_label = QLabel("Solid type")
+        self.draw_solid_kind = QComboBox()
+        for lbl, key in (("Standard brick (8 nodes)", "brick"),
+                         ("B-bar brick (8 nodes)", "bbar_brick"),
+                         ("SSP brick (8 nodes)", "ssp_brick"),
+                         ("Tetrahedron (4 nodes)", "tet")):
+            self.draw_solid_kind.addItem(lbl, key)
+        self.draw_solid_kind.currentIndexChanged.connect(self._draw_solid_kind_changed)
+        self.draw_truss_behavior_label = QLabel("Behaviour")
+        self.draw_truss_behavior = QComboBox()
+        for lbl, key in (("Tension & compression", ""),
+                         ("Tension only", "tension"),
+                         ("Compression only", "compression")):
+            self.draw_truss_behavior.addItem(lbl, key)
         draw_form.addRow("Material", self.draw_material)
-        draw_form.addRow("Section", self.draw_section)
+        draw_form.addRow(self.draw_section_label, self.draw_section)
+        draw_form.addRow(self.draw_truss_behavior_label, self.draw_truss_behavior)
+        draw_form.addRow(self.draw_thickness_label, self.draw_thickness)
+        draw_form.addRow(self.draw_solid_kind_label, self.draw_solid_kind)
+        self.draw_truss_behavior_label.setVisible(False)
+        self.draw_truss_behavior.setVisible(False)
+        self.draw_thickness_label.setVisible(False)
+        self.draw_thickness.setVisible(False)
+        self.draw_solid_kind_label.setVisible(False)
+        self.draw_solid_kind.setVisible(False)
         draw_lay.addLayout(draw_form)
         finish = QPushButton("Finish  (Esc / right-click)")
-        finish.clicked.connect(
-            lambda: self.a_draw_element.setChecked(False))
+        finish.clicked.connect(self._cancel_draw_mode)
         draw_lay.addWidget(finish)
         self.draw_info = QLabel("")
         self.draw_info.setWordWrap(True)
@@ -1622,6 +1693,7 @@ class MainWindow(QMainWindow):
         draw_dock.hide()
         self.draw_dock = draw_dock
         self.viewport.elementDrawRequested.connect(self._draw_element_between)
+        self.viewport.multiNodeDrawRequested.connect(self._draw_multi_node_element)
         self.viewport.drawModeCancelled.connect(self._cancel_draw_mode)
 
         # ---- structure / boundary groups -------------------------------
@@ -2862,14 +2934,27 @@ class MainWindow(QMainWindow):
                     f"{fmt(UNITS.length(self.project.element_length(e)), 1)} "
                     f"{UNITS.length_unit}<br>{detail}")
             else:
-                self.el_info.setText(
-                    f"Nodes {e.nodes}<br>Length {fmt(UNITS.length(self.project.element_length(e)), 1)} "
-                    f"{UNITS.length_unit}<br>"
-                    f"Section A = {fmt(UNITS.area(sec.A), 1)} {UNITS.area_unit}, "
-                    f"Iy = {fmt(UNITS.inertia(sec.Iy), 1)}, "
-                    f"Iz = {fmt(UNITS.inertia(sec.Iz), 1)} {UNITS.inertia_unit}")
+                mat = self.project.material_of(e)
+                if e.kind in SOLID_KINDS:
+                    vol = self.project.element_volume(e)
+                    detail = (
+                        f"{SOLID_LABELS.get(e.kind, e.kind)}<br>"
+                        f"Nodes {e.nodes}<br>"
+                        f"Volume {fmt(UNITS.length(1.0) ** 3 * vol, 1)} "
+                        f"{UNITS.length_unit}³<br>"
+                        f"Material E = {fmt(UNITS.stress(mat.E), 3)} "
+                        f"{UNITS.stress_unit}, ν = {fmt(mat.nu, 3)}<br>"
+                        "3D continuum (3 translational DOF/node)")
+                    self.el_info.setText(detail)
+                else:
+                    self.el_info.setText(
+                        f"Nodes {e.nodes}<br>Length {fmt(UNITS.length(self.project.element_length(e)), 1)} "
+                        f"{UNITS.length_unit}<br>"
+                        f"Section A = {fmt(UNITS.area(sec.A), 1)} {UNITS.area_unit}, "
+                        f"Iy = {fmt(UNITS.inertia(sec.Iy), 1)}, "
+                        f"Iz = {fmt(UNITS.inertia(sec.Iz), 1)} {UNITS.inertia_unit}")
             self.el_mat.setEnabled(e.kind not in DEVICE_KINDS)
-            self.el_sec.setEnabled(e.kind not in DEVICE_KINDS)
+            self.el_sec.setEnabled(e.kind not in DEVICE_KINDS and e.kind not in SOLID_KINDS)
             self.el_mat.clear(); self.el_sec.clear()
             for m in self.project.materials.values():
                 self.el_mat.addItem(f"{m.tag}  {m.name}", m.tag)
@@ -2877,6 +2962,8 @@ class MainWindow(QMainWindow):
                 self.el_sec.addItem(f"{s.tag}  {s.name}", s.tag)
             self.el_mat.setCurrentIndex(max(0, self.el_mat.findData(e.mat)))
             self.el_sec.setCurrentIndex(max(0, self.el_sec.findData(e.sec)))
+            for w in (self.el_vx, self.el_vy, self.el_vz):
+                w.setEnabled(e.kind not in SOLID_KINDS and e.kind not in DEVICE_KINDS)
             vx = e.vecxz or opsgen.auto_vecxz(self.project.node_xyz(e.nodes[0]),
                                                    self.project.node_xyz(e.nodes[1]))
             for w, v in ((self.el_vx, vx[0]), (self.el_vy, vx[1]), (self.el_vz, vx[2])):
@@ -2905,6 +2992,15 @@ class MainWindow(QMainWindow):
             edit.triggered.connect(lambda: self._edit_element(tag))
             table = menu.addAction("Open element table")
             table.triggered.connect(lambda: self.open_tables(2))
+            if (self.steel_design_results is not None
+                    and tag in self.steel_design_results.elements):
+                el_res = self.steel_design_results.elements[tag]
+                menu.addSeparator()
+                rep = menu.addAction(
+                    f"CSA S6-19 Design Report… (D/C = {el_res.governing.max_dc:.2f})")
+                rep.triggered.connect(lambda _c=False, t=tag: self.show_element_design_report(t))
+                tbl = menu.addAction("Open Steel Design Table")
+                tbl.triggered.connect(self.open_steel_design)
         menu.addSeparator()
         delete = menu.addAction("Delete")
         delete.setEnabled(not self.model_locked)
@@ -3187,6 +3283,29 @@ class MainWindow(QMainWindow):
         self._status(f"MCP: live-load envelope ({scenario} · {', '.join(components)})")
         self.ribbon.set_current("Results")
 
+    def bridge_show_design_ratios(self, payload: dict) -> None:
+        if not payload.get("show", True):
+            self.viewport.clear_design_ratios()
+            self._status("MCP: steel design D/C ratios cleared")
+            return
+        ratios = {int(k): float(v) for k, v in (payload.get("ratios") or {}).items()}
+        statuses = {int(k): str(v) for k, v in (payload.get("statuses") or {}).items()}
+        show_labels = bool(payload.get("show_labels", True))
+        title = str(payload.get("title") or "CSA S6-19")
+        self.viewport.set_design_ratios(
+            ratios, statuses, show_labels=show_labels, title=title)
+        self.viewport.show_loads = False
+        self.a_loads_visible.blockSignals(True)
+        self.a_loads_visible.setChecked(False)
+        self.a_loads_visible.blockSignals(False)
+        if payload.get("fit", False):
+            self.viewport.fit()
+        max_dc = max(ratios.values(), default=0.0)
+        fails = sum(1 for v in ratios.values() if v > 1.0)
+        self._status(
+            f"MCP: {title} D/C ratios ({len(ratios)} elems, max={max_dc:.2f}, fail={fails})")
+        self.ribbon.set_current("Results")
+
     def file_new(self) -> None:
         if QMessageBox.question(self, "New project",
                                 "Discard the current model and start a new project?") != QMessageBox.Yes:
@@ -3401,6 +3520,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, "a_spectrum_results"):
             self.a_spectrum_results.setEnabled(False)
         self.static_cache.clear()
+        self.steel_design_results = None
+        if self.steel_design_dialog is not None:
+            self.steel_design_dialog.refresh_project()
         self.viewport.clear_results()
         self._refresh_mode_combo()
         if hasattr(self, "results_panel"):
@@ -3443,6 +3565,16 @@ class MainWindow(QMainWindow):
                 self._warn("A shell element needs 4 nodes (i, j, k, l).")
                 return
             groups = [tags[i:i + 4] for i in range(0, len(tags), 4)]
+        elif kind in BRICK_KINDS:
+            if len(tags) % 8 != 0 or not tags:
+                self._warn("A brick element needs 8 nodes (4 bottom CCW, 4 top CCW).")
+                return
+            groups = [tags[i:i + 8] for i in range(0, len(tags), 8)]
+        elif kind in TET_KINDS:
+            if len(tags) % 4 != 0 or not tags:
+                self._warn("A tetrahedron element needs 4 nodes (3 base CCW, 1 apex).")
+                return
+            groups = [tags[i:i + 4] for i in range(0, len(tags), 4)]
         else:
             if len(tags) < 2:
                 self._warn("A two-node element needs at least 2 nodes.")
@@ -3460,14 +3592,19 @@ class MainWindow(QMainWindow):
         if spec["mat"] not in self.project.materials:
             self._warn("Select a valid material.")
             return
-        if spec["sec"] not in self.project.sections:
+        if kind not in SOLID_KINDS and spec["sec"] not in self.project.sections:
             self._warn("Select a valid section.")
             return
+        sec_tag = spec["sec"] if spec["sec"] in self.project.sections else next(iter(self.project.sections), 1)
 
         created = []
         for group in groups:
+            if kind in TET_KINDS:
+                probe = Element(0, kind, group, spec["mat"], sec_tag)
+                if self.project.element_signed_volume(probe) < 0.0:
+                    group = flip_solid_nodes(kind, group)
             tag = self.project.next_element()
-            e = Element(tag, kind, group, spec["mat"], spec["sec"],
+            e = Element(tag, kind, group, spec["mat"], sec_tag,
                         spec["vecxz"], spec["thickness"], "",
                         spec.get("behavior", ""), {},
                         spec.get("integration", "Lobatto"),
@@ -3524,6 +3661,50 @@ class MainWindow(QMainWindow):
         self._commit(f"Created {label} element {tag}")
         self.viewport.select_elements([tag])
 
+    def _uncheck_other_draw_actions(self, keep) -> None:
+        for act in (self.a_draw_element, self.a_draw_truss,
+                    self.a_draw_shell, self.a_draw_solid):
+            if act is not keep:
+                act.blockSignals(True)
+                act.setChecked(False)
+                act.blockSignals(False)
+
+    def _configure_draw_panel(self, mode: str) -> None:
+        is_beam = mode == "beam"
+        is_truss = mode == "truss"
+        is_shell = mode == "shell"
+        is_solid = mode == "solid"
+        self.draw_section_label.setVisible(is_beam or is_truss)
+        self.draw_section.setVisible(is_beam or is_truss)
+        self.draw_truss_behavior_label.setVisible(is_truss)
+        self.draw_truss_behavior.setVisible(is_truss)
+        self.draw_thickness_label.setVisible(is_shell)
+        self.draw_thickness.setVisible(is_shell)
+        self.draw_solid_kind_label.setVisible(is_solid)
+        self.draw_solid_kind.setVisible(is_solid)
+        if is_beam:
+            self.draw_dock.setWindowTitle("Draw Element")
+            self.draw_hint.setText(
+                "Click a start node, then an end node. The end node becomes the "
+                "next start. Right-click, Esc or Finish ends the tool.")
+        elif is_truss:
+            self.draw_dock.setWindowTitle("Draw Truss")
+            self.draw_hint.setText(
+                "Click a start node, then an end node to create a truss member. "
+                "The end node becomes the next start. Right-click, Esc or Finish ends the tool.")
+        elif is_shell:
+            self.draw_dock.setWindowTitle("Draw Shell")
+            self.draw_hint.setText(
+                "Click 4 corner nodes in order (i, j, k, l) to create a ShellMITC4 "
+                "element. Backspace removes last node; Esc or right-click finishes.")
+        else:
+            kind = str(self.draw_solid_kind.currentData() or "brick")
+            need = 4 if kind == "tet" else 8
+            self.draw_dock.setWindowTitle("Draw Solid")
+            self.draw_hint.setText(
+                f"Click {need} nodes in order ({'i, j, k, l' if need == 4 else '4 bottom CCW, 4 top CCW'}) "
+                f"to create a {kind} element. Backspace removes last node; Esc or right-click finishes.")
+
     def toggle_draw_element(self, checked: bool) -> None:
         if checked:
             self._refresh_draw_combos()
@@ -3534,24 +3715,138 @@ class MainWindow(QMainWindow):
                 self.a_draw_element.setChecked(False)
                 self.a_draw_element.blockSignals(False)
                 return
+            self._uncheck_other_draw_actions(self.a_draw_element)
+            self._configure_draw_panel("beam")
             self.draw_dock.show()
             self.draw_dock.raise_()
-            self.viewport.set_draw_element_mode(True)
+            self.viewport.set_draw_element_mode(True, "beam", 2)
             self._status("Draw Element: click the start node, then the end node. "
                          "Esc or Finish stops.")
             self._log("Draw Element active: click node to node. "
                       "The last node becomes the next start.")
-        else:
+        elif not (self.a_draw_truss.isChecked()
+                  or self.a_draw_shell.isChecked()
+                  or self.a_draw_solid.isChecked()):
             self.viewport.set_draw_element_mode(False)
             self.draw_dock.hide()
             self._status("Draw Element finished")
 
+    def toggle_draw_truss(self, checked: bool) -> None:
+        if checked:
+            self._refresh_draw_combos()
+            if not self.project.materials or not self.project.sections:
+                self._warn("Create at least one material and section before "
+                           "drawing truss elements.")
+                self.a_draw_truss.blockSignals(True)
+                self.a_draw_truss.setChecked(False)
+                self.a_draw_truss.blockSignals(False)
+                return
+            self._uncheck_other_draw_actions(self.a_draw_truss)
+            self._configure_draw_panel("truss")
+            self.draw_dock.show()
+            self.draw_dock.raise_()
+            self.viewport.set_draw_element_mode(True, "truss", 2)
+            self._status("Draw Truss: click the start node, then the end node. "
+                         "Esc or Finish stops.")
+            self._log("Draw Truss active: click node to node.")
+        elif not (self.a_draw_element.isChecked()
+                  or self.a_draw_shell.isChecked()
+                  or self.a_draw_solid.isChecked()):
+            self.viewport.set_draw_element_mode(False)
+            self.draw_dock.hide()
+            self._status("Draw Truss finished")
+
+    def toggle_draw_shell(self, checked: bool) -> None:
+        if checked:
+            self._refresh_draw_combos()
+            if not self.project.materials:
+                self._warn("Create at least one material before drawing shells.")
+                self.a_draw_shell.blockSignals(True)
+                self.a_draw_shell.setChecked(False)
+                self.a_draw_shell.blockSignals(False)
+                return
+            self._uncheck_other_draw_actions(self.a_draw_shell)
+            self._configure_draw_panel("shell")
+            self.draw_dock.show()
+            self.draw_dock.raise_()
+            self.viewport.set_draw_element_mode(True, "shell", 4)
+            self._status("Draw Shell: click 4 corner nodes (i, j, k, l). "
+                         "Backspace undoes; Esc or Finish stops.")
+            self._log("Draw Shell active: click 4 corner nodes per ShellMITC4 element.")
+        elif not (self.a_draw_element.isChecked()
+                  or self.a_draw_truss.isChecked()
+                  or self.a_draw_solid.isChecked()):
+            self.viewport.set_draw_element_mode(False)
+            self.draw_dock.hide()
+            self._status("Draw Shell finished")
+
+    def toggle_draw_solid(self, checked: bool) -> None:
+        if checked:
+            self._refresh_draw_combos()
+            if not self.project.materials:
+                self._warn("Create at least one material before drawing solids.")
+                self.a_draw_solid.blockSignals(True)
+                self.a_draw_solid.setChecked(False)
+                self.a_draw_solid.blockSignals(False)
+                return
+            self._uncheck_other_draw_actions(self.a_draw_solid)
+            kind = str(self.draw_solid_kind.currentData() or "brick")
+            need = 4 if kind == "tet" else 8
+            self._configure_draw_panel("solid")
+            self.draw_dock.show()
+            self.draw_dock.raise_()
+            self.viewport.set_draw_element_mode(True, kind, need)
+            self._status(f"Draw Solid ({kind}): click {need} nodes. "
+                         "Backspace undoes; Esc or Finish stops.")
+            self._log(f"Draw Solid active ({kind}, {need} nodes).")
+        elif not (self.a_draw_element.isChecked()
+                  or self.a_draw_truss.isChecked()
+                  or self.a_draw_shell.isChecked()):
+            self.viewport.set_draw_element_mode(False)
+            self.draw_dock.hide()
+            self._status("Draw Solid finished")
+
+    def _draw_solid_kind_changed(self, *_args) -> None:
+        if self.a_draw_solid.isChecked():
+            kind = str(self.draw_solid_kind.currentData() or "brick")
+            need = 4 if kind == "tet" else 8
+            self._configure_draw_panel("solid")
+            self.viewport.set_draw_element_mode(True, kind, need)
+            self._status(f"Draw Solid ({kind}): click {need} nodes.")
+
     def _cancel_draw_mode(self) -> None:
-        self.a_draw_element.blockSignals(True)
-        self.a_draw_element.setChecked(False)
-        self.a_draw_element.blockSignals(False)
+        for act in (self.a_draw_element, self.a_draw_truss,
+                    self.a_draw_shell, self.a_draw_solid):
+            act.blockSignals(True)
+            act.setChecked(False)
+            act.blockSignals(False)
         self.viewport.set_draw_element_mode(False)
         self.draw_dock.hide()
+
+    def _draw_multi_node_element(self, kind: str, nodes: List[int]) -> None:
+        node_list = [int(n) for n in nodes]
+        if any(n not in self.project.nodes for n in node_list):
+            self._warn("One of the picked nodes no longer exists.")
+            return
+        if len(set(node_list)) != len(node_list):
+            self._warn("An element cannot reuse the same node.")
+            return
+        mat = int(self.draw_material.currentData() or 0)
+        if mat not in self.project.materials:
+            self._warn("Select a valid material in the Draw panel.")
+            return
+        sec_tag = next(iter(self.project.sections), 1)
+        thickness = UNITS.length_base(self.draw_thickness.value()) if kind == "shell" else 100.0
+        if kind in TET_KINDS:
+            probe = Element(0, kind, node_list, mat, sec_tag)
+            if self.project.element_signed_volume(probe) < 0.0:
+                node_list = flip_solid_nodes(kind, node_list)
+        tag = self.project.next_element()
+        self.project.elements[tag] = Element(
+            tag, kind, node_list, mat, sec_tag, None, thickness)
+        self._commit(f"Created {kind} element {tag} ({node_list})")
+        self.viewport.select_elements([tag])
+        self._status(f"Created {kind} element {tag} with nodes {node_list}.")
 
     def _draw_element_between(self, start: int, end: int) -> None:
         if start not in self.project.nodes or end not in self.project.nodes:
@@ -3572,16 +3867,19 @@ class MainWindow(QMainWindow):
             if len(element.nodes) == 2 and set(element.nodes) == {start, end}:
                 self._warn(f"An element already connects nodes {start} and {end}.")
                 return
+        kind = "truss" if self.viewport.draw_mode_kind == "truss" else "beam"
+        behavior = (str(self.draw_truss_behavior.currentData() or "")
+                    if kind == "truss" else "")
         tag = self.project.next_element()
         self.project.elements[tag] = Element(
-            tag, "beam", [start, end], mat, sec, None)
-        self._commit(f"Created element {tag} ({start}-{end})")
+            tag, kind, [start, end], mat, sec, None, behavior=behavior)
+        self._commit(f"Created {kind} element {tag} ({start}-{end})")
         self.viewport.select_elements([tag])
-        self._status(f"Draw Element: created element {tag} from node {start} "
+        self._status(f"Draw {kind.capitalize()}: created element {tag} from node {start} "
                      f"to node {end}; continue from node {end}.")
 
     def run_wizard(self, kind: str) -> None:
-        if not self.project.materials or not self.project.sections:
+        if not self.project.materials or (kind != "solid_block" and not self.project.sections):
             self._warn("Create at least one material and section before "
                        "using a structure wizard.")
             return
@@ -3755,6 +4053,8 @@ class MainWindow(QMainWindow):
                 nodes = [mapping[n] for n in e.nodes]
                 if e.kind == "shell":
                     nodes = list(reversed(nodes))
+                elif e.kind in SOLID_KINDS:
+                    nodes = flip_solid_nodes(e.kind, nodes)
                 tag = self.project.next_element()
                 self.project.elements[tag] = Element(
                     tag, e.kind, nodes, e.mat, e.sec,
@@ -3772,6 +4072,8 @@ class MainWindow(QMainWindow):
                 e = self.project.elements.get(t)
                 if e and e.kind == "shell":
                     e.nodes = list(reversed(e.nodes))
+                elif e and e.kind in SOLID_KINDS:
+                    e.nodes = flip_solid_nodes(e.kind, e.nodes)
             self._commit(f"Mirrored {len(node_set)} node(s) in place")
 
     def assign_supports(self) -> None:
@@ -3948,6 +4250,77 @@ class MainWindow(QMainWindow):
                   f"{points}; {assigned} beam element(s) assigned.")
         self._status(f"Moment backbone H{hinge.tag} created"
                      + (f" and assigned to {assigned} element(s)" if assigned else ""))
+
+    def open_steel_design(self) -> None:
+        if self.steel_design_dialog is None:
+            dlg = SteelDesignDialog(
+                self.project,
+                static_cache=self.static_cache,
+                selected_elements=sorted(self.viewport.sel_elements),
+                model_locked=self.model_locked,
+                parent=self,
+            )
+            dlg.combosGenerated.connect(self._on_steel_combos_generated)
+            dlg.designCompleted.connect(self._on_steel_design_completed)
+            dlg.viewportDisplayChanged.connect(self._on_steel_viewport_toggle)
+            dlg.elementHighlighted.connect(
+                lambda t: self.viewport.select_elements([t]))
+            self.steel_design_dialog = dlg
+        else:
+            self.steel_design_dialog.project = self.project
+            self.steel_design_dialog.static_cache = self.static_cache
+            self.steel_design_dialog.set_locked(self.model_locked)
+            self.steel_design_dialog.set_selected_elements(
+                sorted(self.viewport.sel_elements))
+            self.steel_design_dialog.refresh_project()
+        self.steel_design_dialog.show()
+        self.steel_design_dialog.raise_()
+        self.steel_design_dialog.activateWindow()
+
+    def _on_steel_combos_generated(self, count: int) -> None:
+        self._commit(f"Generated {count} CSA S6-19 load combinations")
+        self.refresh_all()
+        self._log(f"CSA S6-19: added/updated {count} sign-pole load combination(s).")
+        self._status(f"Generated {count} CSA S6-19 load combination(s)")
+
+    def _on_steel_design_completed(self, res) -> None:
+        self.steel_design_results = res
+        show_dc = True
+        show_lbl = True
+        if self.steel_design_dialog is not None:
+            show_dc = self.steel_design_dialog.show_dc_chk.isChecked()
+            show_lbl = self.steel_design_dialog.show_labels_chk.isChecked()
+        if show_dc:
+            ratios = {t: r.governing.max_dc for t, r in res.elements.items()}
+            statuses = {t: r.status for t, r in res.elements.items()}
+            self.viewport.set_design_ratios(ratios, statuses, show_labels=show_lbl)
+        else:
+            self.viewport.clear_design_ratios()
+        self._log(
+            f"CSA S6-19 steel check ({res.solver_mode}): {len(res.elements)} element(s) "
+            f"checked across {len(res.combos_checked)} combo(s). "
+            f"PASS={res.pass_count}, FAIL={res.fail_count}, "
+            f"Max D/C={res.max_dc:.3f} (Elem {res.max_dc_elem}).")
+        self._status(
+            f"CSA S6-19: {res.pass_count} pass, {res.fail_count} fail, "
+            f"max D/C = {res.max_dc:.2f}")
+
+    def _on_steel_viewport_toggle(self, show_dc: bool, show_labels: bool) -> None:
+        if not show_dc or self.steel_design_results is None:
+            self.viewport.clear_design_ratios()
+            return
+        ratios = {t: r.governing.max_dc for t, r in self.steel_design_results.elements.items()}
+        statuses = {t: r.status for t, r in self.steel_design_results.elements.items()}
+        self.viewport.set_design_ratios(ratios, statuses, show_labels=show_labels)
+
+    def show_element_design_report(self, tag: int) -> None:
+        if (self.steel_design_results is None
+                or tag not in self.steel_design_results.elements):
+            self._warn(f"No CSA S6-19 design check results for element {tag}.")
+            return
+        res = self.steel_design_results.elements[tag]
+        dlg = ElementDesignReportDialog(res, self.steel_design_results.config, self)
+        dlg.exec()
 
     def vehicle_definitions(self) -> None:
         from .vehicle_dialog import VehicleDialog

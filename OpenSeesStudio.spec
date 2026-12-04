@@ -10,6 +10,8 @@ hidden = [
     "app.analysis_child",
     "app.console",
     "app.scriptmodel",
+    "app.steel_design",
+    "app.steel_design_dialog",
     "app.tablecopy",
     "app.tcl",
     "app.wizard_dialog",

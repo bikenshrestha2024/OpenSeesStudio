@@ -6,11 +6,11 @@
 
 **Modern 3D graphical modeler, structural analysis GUI, and AI-ready MCP server for OpenSees**
 
-[![Latest Alpha](https://img.shields.io/github/v/release/sumonrh/OpenSeesStudio?include_prereleases&label=release&color=0f6fb8&sort=semver)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.25-alpha)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.25-alpha)
+[![Latest Alpha](https://img.shields.io/github/v/release/sumonrh/OpenSeesStudio?include_prereleases&label=release&color=0f6fb8&sort=semver)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
 [![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt%206)-41cd52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
-[![MCP](https://img.shields.io/badge/MCP-96%20Tools-7c5cbf)](#mcp-server-ai-agents)
+[![MCP](https://img.shields.io/badge/MCP-101%20Tools-7c5cbf)](#mcp-server-ai-agents)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-64748b)](LICENSE.txt)
 
 [Download Installer](#-install-on-windows) · [Gallery](#-visual-tour) · [Bridge Live Load](#-bridge-live-load) · [Design Tools](#-design-calculators) · [MCP Server](#mcp-server-ai-agents) · [Development](#-development)
@@ -25,8 +25,8 @@
 > **Research & educational use only (Early Alpha).** OpenSees Studio is under active development and results are **not fully verified**. Do not use it for commercial engineering work, structural design decisions, or any application involving public safety. Independently verify all outputs before use. See [`DISCLAIMER.md`](DISCLAIMER.md).
 
 > [!NOTE]
-> **Latest release: `v1.0.25-alpha`** — Updates the **Reactions** diagram (`Fx/Fy/Fz/Fxyz` and `Mx/My/Mz/Mxyz` with separate global-axis arrows, live **Show values** toggle, and a right-side **Legend** overlay showing max/min reactions with node numbers), alongside extruded 2D/3D trusses, preserved static + modal results tables, clean modal view overlays, persistent **Structure/Boundary Groups**, and live-load envelope display over the MCP GUI bridge.
-> [**Download `OpenSeesStudio-1.0.25-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.25-alpha)
+> **Latest release: `v1.0.26-alpha`** — Adds 3D solid continuum elements (`stdBrick`, `bbarBrick`, `SSPbrick`, `FourNodeTetrahedron`) with a Solid Block wizard and Solid Stresses results table; dedicated **Draw Truss**, **Draw Shell**, and **Draw Solid** tools in the **Node/Element** tab; parametric **Hollow Dodecagon (12-sided, across-flats)** sections; a **CSA S6-19 Steel Member Design Check** module with highway sign-pole load combination generation, viewport color-coded D/C ratio visualization, design check table, and per-element HTML calculation reports; and 5 new MCP server tools (101 total).
+> [**Download `OpenSeesStudio-1.0.26-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
 
 ---
 
@@ -37,7 +37,7 @@
 - **3D Modeling & Wizards:** Ribbon-driven interface with 2D/3D Frame, 2D/3D Truss, and Multi-Span Girder Bridge wizards, AISC/CISC steel section libraries, custom cross-sections, nonlinear fibre frames, bearings/isolators/dampers, point springs, constraints, and persistent Structure/Boundary Groups.
 - **Comprehensive Analysis:** Static, modal (animated mode shapes), displacement-controlled nonlinear pushover with lumped/fibre plastic hinges, dynamic time history (with PEER AT2 ground-motion catalog), response spectrum (SRSS/CQC), and bridge moving-truck live-load envelopes.
 - **Interactive Post-Processing:** Filled beam force diagrams (`Fx, Vy, Vz, Mx, My, Mz`), world-scaled support reaction arrows with directional filtering, deformed shapes, and unified static + modal results tables with CSV export.
-- **AI Agent Ready (MCP):** Ships a 96-tool **Model Context Protocol** server (`OpenSeesStudioMCP.exe`) with a live GUI bridge so AI assistants can construct models, run analyses, inspect results, and capture viewport screenshots.
+- **AI Agent Ready (MCP):** Ships a 101-tool **Model Context Protocol** server (`OpenSeesStudioMCP.exe`) with a live GUI bridge so AI assistants can construct models, run analyses, inspect results, and capture viewport screenshots.
 
 ---
 
@@ -63,9 +63,9 @@
 
 ## Install on Windows
 
-[**Download the latest alpha installer (`v1.0.25-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.25-alpha)
+[**Download the latest alpha installer (`v1.0.26-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
 
-1. Open the release link above and download **`OpenSeesStudio-1.0.25-alpha-Setup.exe`** under **Assets** (not the source archives).
+1. Open the release link above and download **`OpenSeesStudio-1.0.26-alpha-Setup.exe`** under **Assets** (not the source archives).
 2. Run the downloaded installer from your **Downloads** folder.
 3. If Windows SmartScreen displays *"Windows protected your PC"*, click **More info → Run anyway** (alpha builds are not yet code-signed).
 4. Follow the installer wizard and launch **OpenSees Studio** from the Start menu or desktop shortcut.
@@ -163,7 +163,7 @@ Internal storage, solver execution, `.ospj` files, Tcl export, and the MCP serve
 
 ## MCP Server (AI Agents)
 
-`mcp_server/` exposes **96 tools** over the **Model Context Protocol** (stdio transport), enabling AI coding agents (Antigravity, Claude Desktop, OpenCode, Cursor, etc.) to build models, assign materials/sections/hinges, run static/modal/pushover/time-history/response-spectrum/live-load analyses, import/export Tcl, and drive the live GUI.
+`mcp_server/` exposes **101 tools** over the **Model Context Protocol** (stdio transport), enabling AI coding agents (Antigravity, Claude Desktop, OpenCode, Cursor, etc.) to build models, assign materials/sections/hinges, run static/modal/pushover/time-history/response-spectrum/live-load analyses, import/export Tcl, and drive the live GUI.
 
 ### Client Configuration (`mcpServers` JSON)
 
@@ -252,12 +252,12 @@ py -3.12 -m venv .venv
 <summary>Code signing & Project layout</summary>
 
 ### Optional Code Signing
-Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.25-alpha-Setup.exe`.
+Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.26-alpha-Setup.exe`.
 
 ### Project Layout
 ```text
 app/            PySide6 GUI, 3D viewport, wizards, calculators, OpenSeesPy engine, GUI bridge
-mcp_server/     96-tool MCP stdio server & GUI bridge client
+mcp_server/     101-tool MCP stdio server & GUI bridge client
 tests/          Closed-form solver verification, GUI workflows, MCP & bridge tests
 tools/          Icon renderer and screenshot capture utilities
 packaging/      Inno Setup installer script and MCP client config example

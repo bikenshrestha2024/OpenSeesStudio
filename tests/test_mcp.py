@@ -63,7 +63,9 @@ async def main():
                              "section_properties", "moment_curvature", "live_load",
                              "add_lane", "add_lane_from_elements",
                              "list_lanes", "update_lane", "delete_lane",
-                             "gui_show_diagram"):
+                             "gui_show_diagram", "generate_solid_block",
+                             "generate_s6_19_combos", "run_steel_design_s6_19",
+                             "get_steel_design_results", "gui_show_design_ratios"):
                 check(f"tool {required}", required in names)
 
             resources = await session.list_resources()
@@ -369,6 +371,68 @@ async def main():
 
             r = await call("gui_status")
             check("gui not connected", r["connected"] is False)
+
+            print("== solid block, hollow dodecagon & CSA S6-19 steel design ==")
+            await call("project_new", {"title": "MCP Solid"})
+            r = await call("generate_solid_block",
+                           {"solid_kind": "brick", "nx": 2, "ny": 1, "nz": 1,
+                            "lx": 2000, "ly": 1000, "lz": 1000})
+            check("generate_solid_block brick", r["elements"] == 2)
+            r = await call("generate_solid_block",
+                           {"solid_kind": "tet", "nx": 1, "ny": 1, "nz": 1,
+                            "lx": 1000, "ly": 1000, "lz": 1000})
+            check("generate_solid_block tet", r["elements"] == 5)
+            r = await call("run_static", {"scenario": "DL"})
+            check("solid block static solves", r["ok"] is True)
+
+            await call("project_new", {"title": "MCP S6-19 Pole"})
+            r = await call("add_section",
+                           {"name": "Dodec 400x9.5", "shape": "HollowDodecagon",
+                            "d": 400.0, "t": 9.5})
+            dodec_sec = r["tag"]
+            check("add_section HollowDodecagon", abs(r["A"] - 11928.29) < 0.2,
+                  f"({r['A']:.2f})")
+            r = await call("section_properties",
+                           {"shape": "HollowDodecagon", "d": 400.0, "t": 9.5})
+            check("section_properties HollowDodecagon",
+                  abs(r["A_mm2"] - 11928.29) < 0.2)
+
+            r = await call("add_nodes",
+                           {"points": [[0, 0, 0], [0, 0, 2000], [0, 0, 4000]]})
+            pn1, pn2, pn3 = r["nodes"]
+            await call("assign_supports", {"tags": [pn1], "preset": "fixed"})
+            r = await call("add_elements",
+                           {"kind": "beam", "node_tags": [pn1, pn2, pn3],
+                            "material": 1, "section": dodec_sec,
+                            "vecxz": [1, 0, 0]})
+            check("pole elements", len(r["elements"]) == 2)
+            await call("add_load_case", {"name": "W00N", "kind": "Wind"})
+            await call("add_load_case", {"name": "W00T", "kind": "Wind"})
+            await call("add_nodal_loads",
+                       {"node_tags": [pn3], "case": "DL",
+                        "values": [0, 0, -50, 0, 0, 0]})
+            await call("add_nodal_loads",
+                       {"node_tags": [pn3], "case": "W00N",
+                        "values": [25, 0, 0, 0, 0, 0]})
+            await call("add_nodal_loads",
+                       {"node_tags": [pn3], "case": "W00T",
+                        "values": [0, 12, 0, 0, 0, 0]})
+
+            r = await call("generate_s6_19_combos")
+            check("generate_s6_19_combos",
+                  r["added"] == 24 and len(r["uls_combos"]) == 16,
+                  f"(added={r['added']})")
+            r = await call("run_steel_design_s6_19", {"fy_mpa": 300.0})
+            check("run_steel_design_s6_19",
+                  r["checked_elements"] == 2 and r["max_dc"] > 0.4,
+                  f"(max_dc={r['max_dc']:.3f})")
+            r = await call("get_steel_design_results")
+            check("get_steel_design_results table", len(r["rows"]) == 2)
+            r = await call("get_steel_design_results",
+                           {"element_tag": 1, "include_html": True})
+            check("get_steel_design_results report",
+                  "CSA S6-19" in r.get("html_report", "")
+                  and abs(r["L_bay_mm"] - 4000.0) < 1e-6)
 
             print()
             if FAILS:

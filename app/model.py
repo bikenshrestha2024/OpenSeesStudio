@@ -311,7 +311,7 @@ class Material:
 
 
 SECTION_SHAPES = ("Rectangle", "Circle", "Hexagon", "Octagon", "Box", "Pipe",
-                  "I-Shape", "L-Shape", "T-Shape", "User")
+                  "HollowDodecagon", "I-Shape", "L-Shape", "T-Shape", "User")
 
 SHAPE_LABELS = {
     "Rectangle": "Solid rectangle",
@@ -320,6 +320,7 @@ SHAPE_LABELS = {
     "Octagon": "Solid octagon",
     "Box": "Rectangular hollow",
     "Pipe": "Circular hollow / pipe",
+    "HollowDodecagon": "Hollow dodecagon (12-sided, across-flats)",
     "I-Shape": "I / H section",
     "L-Shape": "Angle (L)",
     "T-Shape": "Tee (T)",
@@ -377,6 +378,22 @@ class Section:
             self.A = math.pi * (d ** 2 - di ** 2) / 4.0
             self.Iy = self.Iz = math.pi * (d ** 4 - di ** 4) / 64.0
             self.J = 2.0 * self.Iy
+        elif self.shape == "HollowDodecagon":
+            n = 12
+            d_af = max(d, 1e-6)
+            t_eff = min(max(t, 1e-6), 0.499 * d_af)
+            di_af = max(d_af - 2.0 * t_eff, 0.0)
+            cos_p = math.cos(math.pi / n)
+            ro = d_af / (2.0 * cos_p)
+            ri = di_af / (2.0 * cos_p)
+            sin_2p = math.sin(2.0 * math.pi / n)
+            cos_2p = math.cos(2.0 * math.pi / n)
+            k_a = 0.5 * n * sin_2p
+            k_i = (n / 24.0) * sin_2p * (2.0 + cos_2p)
+            self.A = k_a * (ro ** 2 - ri ** 2)
+            self.Iy = self.Iz = k_i * (ro ** 4 - ri ** 4)
+            d_mean = max(d_af - t_eff, 1e-6)
+            self.J = n * math.tan(math.pi / n) * (d_mean ** 3) * t_eff / 4.0
         elif self.shape == "Hexagon" or self.shape == "Octagon":
             n = 6 if self.shape == "Hexagon" else 8
             pts = _regular_polygon(n, max(d, 1e-6))
@@ -432,6 +449,12 @@ class Section:
             ri = max(ro - t, 0.0)
             inner = (_regular_polygon(24, 2.0 * ri) if ri > 0.5 else None)
             return [_regular_polygon(24, max(d, 1.0)), inner]
+        if self.shape == "HollowDodecagon":
+            cos_p = math.cos(math.pi / 12.0)
+            d_out = max(d, 1.0) / cos_p
+            d_in = max(d - 2.0 * t, 0.0) / cos_p
+            inner = _regular_polygon(12, d_in) if d_in > 1.0 else None
+            return [_regular_polygon(12, d_out), inner]
         if self.shape == "Hexagon":
             return [_regular_polygon(6, max(d, 1.0)), None]
         if self.shape == "Octagon":
@@ -532,9 +555,48 @@ def _rect_torsion(a: float, b: float) -> float:
     return a * b ** 3 * (1.0 / 3.0 - 0.21 * r * (1.0 - r ** 4 / 12.0))
 
 
+BRICK_KINDS = ("brick", "bbar_brick", "ssp_brick")
+TET_KINDS = ("tet",)
+SOLID_KINDS = BRICK_KINDS + TET_KINDS
+SOLID_OPENSEES = {
+    "brick": "stdBrick",
+    "bbar_brick": "bbarBrick",
+    "ssp_brick": "SSPbrick",
+    "tet": "FourNodeTetrahedron",
+}
+SOLID_LABELS = {
+    "brick": "3D Brick (stdBrick)",
+    "bbar_brick": "3D Brick (bbarBrick)",
+    "ssp_brick": "3D Brick (SSPbrick)",
+    "tet": "3D Tetrahedron (FourNodeTetrahedron)",
+}
 ELEMENT_KINDS = ("beam", "truss", "cable", "shell",
-                 "force_beam", "disp_beam", "bearing", "isolator", "damper")
+                 "force_beam", "disp_beam", "bearing", "isolator", "damper",
+                 *SOLID_KINDS)
 DEVICE_KINDS = ("bearing", "isolator", "damper")
+
+
+def flip_solid_nodes(kind: str, nodes: List[int]) -> List[int]:
+    """Reverse orientation of a brick or tetrahedron (e.g. on mirror)."""
+    if kind in BRICK_KINDS and len(nodes) == 8:
+        return [nodes[0], nodes[3], nodes[2], nodes[1],
+                nodes[4], nodes[7], nodes[6], nodes[5]]
+    if kind in TET_KINDS and len(nodes) == 4:
+        return [nodes[0], nodes[2], nodes[1], nodes[3]]
+    return list(nodes)
+
+
+def _signed_tet_volume(p0: Tuple[float, float, float],
+                       p1: Tuple[float, float, float],
+                       p2: Tuple[float, float, float],
+                       p3: Tuple[float, float, float]) -> float:
+    ax, ay, az = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    bx, by, bz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+    cx, cy, cz = p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]
+    cross_x = by * cz - bz * cy
+    cross_y = bz * cx - bx * cz
+    cross_z = bx * cy - by * cx
+    return (ax * cross_x + ay * cross_y + az * cross_z) / 6.0
 
 
 @dataclass
@@ -1096,6 +1158,21 @@ class Project:
         p = self.node_xyz(e.nodes[0])
         q = self.node_xyz(e.nodes[1])
         return math.dist(p, q)
+
+    def element_signed_volume(self, e: Element) -> float:
+        if e.kind in TET_KINDS and len(e.nodes) >= 4:
+            pts = [self.node_xyz(t) for t in e.nodes[:4]]
+            return _signed_tet_volume(pts[0], pts[1], pts[2], pts[3])
+        if e.kind in BRICK_KINDS and len(e.nodes) >= 8:
+            pts = [self.node_xyz(t) for t in e.nodes[:8]]
+            tets = ((0, 1, 3, 4), (1, 2, 3, 6), (1, 4, 5, 6),
+                    (3, 4, 6, 7), (1, 3, 4, 6))
+            return sum(_signed_tet_volume(pts[a], pts[b], pts[c], pts[d])
+                       for a, b, c, d in tets)
+        return 0.0
+
+    def element_volume(self, e: Element) -> float:
+        return abs(self.element_signed_volume(e))
 
     def material_of(self, e: Element) -> Material:
         return self.materials.get(e.mat) or Material(e.mat)

@@ -171,10 +171,13 @@ class _Importer:
             self.p.nodes[tag] = Node(tag, _num(args[1]), _num(args[2]),
                                      _num(args[3]))
             return
-        if name == "fix" and len(args) >= 7:
+        if name == "fix" and len(args) >= 4:
             node = self.p.nodes.get(_int(args[0]))
             if node is not None:
-                node.support = [bool(_int(v)) for v in args[1:7]]
+                flags = [bool(_int(v)) for v in args[1:7]]
+                if len(flags) < 6:
+                    flags.extend([False] * (6 - len(flags)))
+                node.support = flags[:6]
             return
         if name == "element":
             self._element(args)
@@ -232,6 +235,22 @@ class _Importer:
                 sec = self._section(1.0, 1.0, 1.0, 1.0)
                 self.p.elements[tag] = Element(tag, "shell", nodes, mat, sec,
                                                None, thickness)
+            elif kind in ("stdBrick", "bbarBrick", "SSPbrick") and len(args) >= 11:
+                solid_kind = {"stdBrick": "brick", "bbarBrick": "bbar_brick",
+                              "SSPbrick": "ssp_brick"}[kind]
+                nodes = [_int(v) for v in args[2:10]]
+                mat = _int(args[10])
+                if mat not in self.p.materials:
+                    self.p.materials[mat] = Material(mat, f"Imported {kind}", "Elastic")
+                sec = self._section(1.0, 1.0, 1.0, 1.0)
+                self.p.elements[tag] = Element(tag, solid_kind, nodes, mat, sec, None)
+            elif kind == "FourNodeTetrahedron" and len(args) >= 7:
+                nodes = [_int(v) for v in args[2:6]]
+                mat = _int(args[6])
+                if mat not in self.p.materials:
+                    self.p.materials[mat] = Material(mat, f"Imported {kind}", "Elastic")
+                sec = self._section(1.0, 1.0, 1.0, 1.0)
+                self.p.elements[tag] = Element(tag, "tet", nodes, mat, sec, None)
             else:
                 self.warnings.append(f"unsupported element: {kind}")
         except (ValueError, IndexError):
@@ -254,11 +273,13 @@ class _Importer:
     def _load(self, kind: str, args: List, case: str) -> None:
         case = self._case(case or "Imported")
         tag = self.p.next_load()
-        if kind == "load" and len(args) >= 7:
+        if kind == "load" and len(args) >= 4:
             node = _int(args[0])
             values = [_num(v) for v in args[1:7]]
+            if len(values) < 6:
+                values.extend([0.0] * (6 - len(values)))
             if node in self.p.nodes:
-                self.p.nodal_loads.append(NodalLoad(tag, node, case, values))
+                self.p.nodal_loads.append(NodalLoad(tag, node, case, values[:6]))
             return
         if kind != "eleload":
             return

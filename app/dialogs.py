@@ -22,10 +22,11 @@ from .groundmotion import load_ground_motion
 from .hinge_catalog import (MATERIALS as HINGE_MATERIALS,
                             SPRING_HINGE_MATERIALS,
                             image_path as hinge_image)
-from .model import (COMBINATION_KINDS, ELEMENT_KINDS, LOADCASE_KINDS,
-                    LOAD_DIRECTIONS, MATERIAL_KINDS, SECTION_SHAPES,
-                    SHAPE_LABELS, Element, LoadCase, LoadCombination, Material,
-                    Project, Section, TimeHistoryCase, fmt)
+from .model import (BRICK_KINDS, COMBINATION_KINDS, ELEMENT_KINDS,
+                    LOADCASE_KINDS, LOAD_DIRECTIONS, MATERIAL_KINDS,
+                    SECTION_SHAPES, SHAPE_LABELS, SOLID_KINDS, TET_KINDS,
+                    Element, LoadCase, LoadCombination, Material, Project,
+                    Section, TimeHistoryCase, fmt)
 from .units import UNITS
 
 
@@ -171,10 +172,15 @@ class ElementDialog(BaseDialog):
         self.kind.addItem("Nonlinear frame - dispBeamColumn (fibre, 2 nodes)",
                           "disp_beam")
         self.kind.addItem("Shell (ShellMITC4, 4 nodes)", "shell")
+        self.kind.addItem("3D Brick - stdBrick (8 nodes)", "brick")
+        self.kind.addItem("3D Brick - bbarBrick (8 nodes, B-bar)", "bbar_brick")
+        self.kind.addItem("3D Brick - SSPbrick (8 nodes, single-point)", "ssp_brick")
+        self.kind.addItem("3D Tetrahedron - FourNodeTetrahedron (4 nodes)", "tet")
         self.kind.currentIndexChanged.connect(self._sync)
         self.body.addWidget(self.kind)
 
         form = QFormLayout()
+        self._form = form
         self.nodes = QLineEdit(", ".join(str(t) for t in selected_nodes))
         self.nodes.setPlaceholderText("e.g. 1, 2")
         form.addRow("Node i, j [, k, l]", self.nodes)
@@ -223,6 +229,13 @@ class ElementDialog(BaseDialog):
         self.body.addWidget(self.frame_box)
         self.frame_box.setVisible(False)
 
+        self.solid_box = QGroupBox("3D solid element")
+        slay = QVBoxLayout(self.solid_box)
+        self.solid_guide = hint("")
+        slay.addWidget(self.solid_guide)
+        self.body.addWidget(self.solid_box)
+        self.solid_box.setVisible(False)
+
         self.orient_box.setVisible(True)
 
         self.body.addWidget(hint("Tip: select nodes in the viewport first; their tags "
@@ -231,14 +244,45 @@ class ElementDialog(BaseDialog):
                                  "restraint so they are not perfectly straight. "
                                  "Nonlinear frames build a fibre section from the "
                                  "selected section and material."))
-        self.kind.currentIndexChanged.connect(self._sync)
+        self._sync()
         self.buttons("Create")
 
     def _sync(self) -> None:
         kind = self.kind.currentData()
+        is_solid = kind in SOLID_KINDS
         self.shell_box.setVisible(kind == "shell")
         self.orient_box.setVisible(kind in ("beam", "force_beam", "disp_beam"))
         self.frame_box.setVisible(kind in ("force_beam", "disp_beam"))
+        self.solid_box.setVisible(is_solid)
+        self.sec.setVisible(not is_solid)
+        sec_label = self._form.labelForField(self.sec)
+        if sec_label is not None:
+            sec_label.setVisible(not is_solid)
+        nodes_label = self._form.labelForField(self.nodes)
+        if kind in BRICK_KINDS:
+            if nodes_label is not None:
+                nodes_label.setText("Nodes (8 per brick)")
+            self.nodes.setPlaceholderText("e.g. 1, 2, 3, 4, 5, 6, 7, 8")
+            self.solid_guide.setText(
+                "8-node hexahedral brick: enter bottom face nodes 1–4 CCW, "
+                "then top face nodes 5–8 directly above 1–4. Uses ElasticIsotropic "
+                "(E, ν, ρ) with 3 translational DOFs per node.")
+        elif kind in TET_KINDS:
+            if nodes_label is not None:
+                nodes_label.setText("Nodes (4 per tet)")
+            self.nodes.setPlaceholderText("e.g. 1, 2, 3, 4")
+            self.solid_guide.setText(
+                "4-node linear tetrahedron: enter base triangle nodes 1–3 CCW "
+                "and apex node 4. Uses ElasticIsotropic (E, ν, ρ) with 3 "
+                "translational DOFs per node.")
+        elif kind == "shell":
+            if nodes_label is not None:
+                nodes_label.setText("Nodes (4 per shell)")
+            self.nodes.setPlaceholderText("e.g. 1, 2, 3, 4")
+        else:
+            if nodes_label is not None:
+                nodes_label.setText("Node i, j")
+            self.nodes.setPlaceholderText("e.g. 1, 2")
 
     def spec(self) -> dict:
         tags = parse_tags(self.nodes.text())
@@ -791,13 +835,24 @@ class SectionDialog(BaseDialog):
         for shape in SECTION_SHAPES:
             self.shape.addItem(SHAPE_LABELS.get(shape, shape), shape)
         form.addRow("Shape", self.shape)
+        self.dodecagon_preset_label = QLabel("Dodecagon preset")
+        self.dodecagon_preset = QComboBox()
+        self.dodecagon_preset.addItem("Custom", None)
+        for label, d_val, t_val in (
+                ("400 A/F x 9.5 mm", 400.0, 9.5),
+                ("350 A/F x 9.5 mm", 350.0, 9.5),
+                ("350 A/F x 8.0 mm", 350.0, 8.0),
+                ("200 A/F x 8.0 mm", 200.0, 8.0),
+                ("160 A/F x 8.0 mm", 160.0, 8.0)):
+            self.dodecagon_preset.addItem(label, (d_val, t_val))
+        form.addRow(self.dodecagon_preset_label, self.dodecagon_preset)
         self._dim_labels: Dict[str, QLabel] = {}
         self._dim_widgets: Dict[str, QDoubleSpinBox] = {}
         defaults = {"b": 300.0, "h": 600.0, "d": 400.0, "t": 12.0,
                     "tw": 10.0, "tf": 15.0}
         for key in ("b", "h", "d", "t", "tw", "tf"):
             label = QLabel("")
-            decimals = 2 if key in ("b", "h", "d") else 3
+            decimals = 2 if key in ("b", "h", "d") else 4
             widget = spin(UNITS.length(defaults[key]), UNITS.length(0.001),
                           UNITS.length(1e7), decimals,
                           UNITS.length(10.0), UNITS.length_unit)
@@ -821,9 +876,11 @@ class SectionDialog(BaseDialog):
             self._dim_widgets[key] = widget
         lay.addLayout(form)
         lay.addWidget(hint("Choose a shape and enter its dimensions. Hexagon and octagon "
-                           "use the diameter across corners. User-defined properties use "
-                           "A, Iy, Iz and J directly."))
+                           "use the diameter across corners; hollow dodecagon uses the "
+                           "across-flats diameter D and wall thickness t. User-defined "
+                           "properties use A, Iy, Iz and J directly."))
         self.shape.currentIndexChanged.connect(self._shape_changed)
+        self.dodecagon_preset.currentIndexChanged.connect(self._dodecagon_preset_changed)
         for widget in (self.b, self.h, self.d, self.t, self.tw, self.tf,
                        self.A, self.Iy, self.Iz, self.J):
             widget.valueChanged.connect(self._store)
@@ -963,6 +1020,7 @@ class SectionDialog(BaseDialog):
             "Octagon": {"d"},
             "Box": {"b", "h", "t"},
             "Pipe": {"d", "t"},
+            "HollowDodecagon": {"d", "t"},
             "I-Shape": {"b", "h", "tw", "tf"},
             "L-Shape": {"b", "h", "t"},
             "T-Shape": {"b", "h", "tw", "tf"},
@@ -975,6 +1033,7 @@ class SectionDialog(BaseDialog):
             "Octagon": {"d": "Diameter across corners d"},
             "Box": {"b": "Width b", "h": "Depth h", "t": "Wall t"},
             "Pipe": {"d": "Outside diameter d", "t": "Wall t"},
+            "HollowDodecagon": {"d": "Across-flats diameter D", "t": "Wall thickness t"},
             "I-Shape": {"b": "Flange width b", "h": "Depth h",
                         "tw": "Web tw", "tf": "Flange tf"},
             "L-Shape": {"b": "Leg b", "h": "Leg h", "t": "Thickness t"},
@@ -992,6 +1051,27 @@ class SectionDialog(BaseDialog):
         for key in ("A", "Iy", "Iz", "J"):
             self._dim_labels[key].setVisible(user)
             self._dim_widgets[key].setVisible(user)
+        is_dodec = shape == "HollowDodecagon"
+        self.dodecagon_preset_label.setVisible(is_dodec)
+        self.dodecagon_preset.setVisible(is_dodec)
+
+    def _dodecagon_preset_changed(self, *_args) -> None:
+        if self._loading or self.current is None:
+            return
+        data = self.dodecagon_preset.currentData()
+        if not data:
+            return
+        d_val, t_val = data
+        self._loading = True
+        self.d.setValue(UNITS.length(d_val))
+        self.t.setValue(UNITS.length(t_val))
+        preset_text = self.dodecagon_preset.currentText()
+        if (not self.current.name or self.current.name.startswith("Section")
+                or "A/F" in self.current.name or "dodecagon" in self.current.name.lower()):
+            self.current.name = f"Dodec {preset_text}"
+            self.name.setText(self.current.name)
+        self._loading = False
+        self._store()
 
     def _set_custom_values(self, s: Section) -> None:
         for key, widget, value in (
@@ -1156,12 +1236,19 @@ class SectionDialog(BaseDialog):
         self.add_button.setEnabled(True)
         source = (f"{s.catalog} {s.designation}" if s.is_standard
                   else "Custom dimensions")
+        extra = ""
+        if s.shape == "HollowDodecagon" and s.d > 0 and s.t > 0:
+            c_rad = s.d / (2.0 * math.cos(math.pi / 12.0))
+            sec_mod = s.Iy / c_rad if c_rad > 0 else 0.0
+            b_over_t = math.tan(math.pi / 12.0) * max(s.d - 2.0 * s.t, 0.0) / s.t
+            extra = (f"\nc  = {fmt(UNITS.length(c_rad), 2)} {UNITS.length_unit}   "
+                     f"S = {fmt(sec_mod, 1)} mm³   b'/t = {b_over_t:.2f}")
         self.props.setText(
             f"A  = {fmt(UNITS.area(s.A), 2)} {UNITS.area_unit}\n"
             f"mass = {fmt(s.mass_per_length, 2)} kg/m\n"
             f"Iy = {fmt(UNITS.inertia(s.Iy), 2)} {UNITS.inertia_unit}\n"
             f"Iz = {fmt(UNITS.inertia(s.Iz), 2)} {UNITS.inertia_unit}\n"
-            f"J  = {fmt(UNITS.inertia(s.J), 2)} {UNITS.inertia_unit}\n"
+            f"J  = {fmt(UNITS.inertia(s.J), 2)} {UNITS.inertia_unit}{extra}\n"
             f"Source: {source}")
         self.preview.set_section(s)
 

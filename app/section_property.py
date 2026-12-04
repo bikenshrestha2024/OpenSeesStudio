@@ -417,6 +417,7 @@ SHAPE_DEFS = {
     "Pipe": ("Pipe", ("d", "t")),
     "Hexagon": ("Solid Hexagon", ("d",)),
     "Octagon": ("Solid Octagon", ("d",)),
+    "HollowDodecagon": ("Hollow Dodecagon (12-sided)", ("d", "t")),
     "DoubleAngle": ("Double Angle", ("b", "d", "t", "gap")),
     "DoubleChannel": ("Double Channel", ("b", "d", "tf", "tw", "gap")),
     "OctagonHole": ("Octagon with Hole", ("b", "d", "c", "holeR")),
@@ -573,6 +574,30 @@ def _shape_geometry(shape: str, p: dict) -> dict:
         n = 6 if shape == "Hexagon" else 8
         return {"outers": [regular_polygon_points(d, n)], "holes": [],
                 "J": None, "Cw": None}
+    if shape == "HollowDodecagon":
+        positive(d, t)
+        if t >= d / 2.0:
+            raise ValueError("Wall thickness must be less than half the across-flats diameter.")
+        n = 12
+        cos_p = math.cos(math.pi / n)
+        ro = d / (2.0 * cos_p)
+        ri = (d - 2.0 * t) / (2.0 * cos_p)
+        sin_2p = math.sin(2.0 * math.pi / n)
+        cos_2p = math.cos(2.0 * math.pi / n)
+        area = 0.5 * n * sin_2p * (ro ** 2 - ri ** 2)
+        inertia = (n / 24.0) * sin_2p * (2.0 + cos_2p) * (ro ** 4 - ri ** 4)
+        j_val = n * math.tan(math.pi / n) * ((d - t) ** 3) * t / 4.0
+        r_g = math.sqrt(max(0.0, inertia / area))
+        return {"outers": [regular_polygon_points(2.0 * ro, n)],
+                "holes": [regular_polygon_points(2.0 * ri, n)],
+                "J": j_val, "Cw": 0.0,
+                "exact": {"A": area, "Cx": 0.0, "Cy": 0.0,
+                          "Ix": inertia, "Iy": inertia, "Ixy": 0.0,
+                          "Ip": 2.0 * inertia,
+                          "I1": inertia, "I2": inertia, "alpha": 0.0,
+                          "SxTop": inertia / ro, "SxBot": inertia / ro,
+                          "SyRight": inertia / ro, "SyLeft": inertia / ro,
+                          "rx": r_g, "ry": r_g}}
     if shape == "DoubleAngle":
         gap = float(p.get("gap", 0.0))
         positive(b, d, t)

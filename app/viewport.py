@@ -15,11 +15,50 @@ from . import theme
 from .beamdiagram import (COMPONENTS, MOMENT_COMPONENTS, beam_load_records,
                           diagram_series, series_extreme)
 from .dnd import MODEL_ITEM_MIME
-from .model import Project, fmt
+from .model import BRICK_KINDS, SOLID_KINDS, TET_KINDS, Project, fmt
 from .opsgen import auto_vecxz, local_axes, ModalResults, StaticResults
 from .units import UNITS
 
 Vec3 = Tuple[float, float, float]
+
+_BRICK_FACES = ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4),
+                (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+_BRICK_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0),
+                (4, 5), (5, 6), (6, 7), (7, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7))
+_TET_FACES = ((0, 1, 2), (0, 1, 3), (1, 2, 3), (2, 0, 3))
+_TET_EDGES = ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))
+
+
+def _solid_topology(kind: str, n_pts: int):
+    if kind in BRICK_KINDS and n_pts >= 8:
+        return _BRICK_FACES, _BRICK_EDGES
+    if kind in TET_KINDS and n_pts >= 4:
+        return _TET_FACES, _TET_EDGES
+    return (), ()
+
+
+def _draw_solid(p: QPainter, pts, kind: str, pen: QPen,
+                fill_color: Optional[QColor]) -> None:
+    faces, edges = _solid_topology(kind, len(pts))
+    if not faces:
+        return
+    if fill_color is not None:
+        ordered = sorted(
+            faces,
+            key=lambda face: -sum(pts[idx][2] for idx in face) / len(face),
+        )
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(fill_color))
+        for face in ordered:
+            p.drawPolygon(QPolygonF([QPointF(pts[idx][0], pts[idx][1])
+                                     for idx in face]))
+        p.setBrush(Qt.NoBrush)
+    p.setPen(pen)
+    for a, b in edges:
+        p.drawLine(QPointF(pts[a][0], pts[a][1]),
+                   QPointF(pts[b][0], pts[b][1]))
+
 
 DIAGRAM_COLORS = {
     "Fx": QColor("#2f9e5f"),
@@ -115,6 +154,19 @@ class Camera:
         self.distance = max(dist_v, dist_h) * 1.35
 
 
+def dc_color(ratio: float) -> QColor:
+    """ETABS/SAP2000-style utilization color ramp for D/C ratios."""
+    if ratio < 0.50:
+        return QColor("#0284c7")   # cyan/blue
+    if ratio < 0.70:
+        return QColor("#16a34a")   # green
+    if ratio < 0.90:
+        return QColor("#ca8a04")   # amber/yellow
+    if ratio <= 1.00:
+        return QColor("#ea580c")   # orange
+    return QColor("#dc2626")       # red (overstressed)
+
+
 # --------------------------------------------------------------------------- #
 # viewport widget
 # --------------------------------------------------------------------------- #
@@ -123,6 +175,7 @@ class Viewport(QWidget):
     statusMessage = Signal(str)
     cameraChanged = Signal()
     elementDrawRequested = Signal(int, int)
+    multiNodeDrawRequested = Signal(str, object)
     drawModeCancelled = Signal()
     navigationCancelled = Signal()
     modelItemDropped = Signal(str, object)
@@ -145,7 +198,10 @@ class Viewport(QWidget):
         self.hidden_elements: Set[int] = set()
 
         self.draw_element_mode = False
+        self.draw_mode_kind: str = "beam"
+        self.draw_required_nodes: int = 2
         self.draw_first_node: Optional[int] = None
+        self.draw_nodes: List[int] = []
         self.draw_cursor: Optional[QPoint] = None
 
         self.show_nodes = True
@@ -198,6 +254,12 @@ class Viewport(QWidget):
         self.live_load_mode = "both"
         self.live_load_scale = 0.0
         self.live_load_fill = True
+
+        self.design_ratios: Dict[int, float] = {}
+        self.design_status: Dict[int, str] = {}
+        self.show_design_ratios: bool = False
+        self.show_design_labels: bool = True
+        self.design_code_label: str = "CSA S6-19"
 
         self._band: Optional[QRect] = None
         self._press: Optional[QPoint] = None
@@ -275,9 +337,13 @@ class Viewport(QWidget):
         self.hidden_elements.clear()
         self.update()
 
-    def set_draw_element_mode(self, enabled: bool) -> None:
+    def set_draw_element_mode(self, enabled: bool, mode_kind: str = "beam",
+                              required_nodes: int = 2) -> None:
         self.draw_element_mode = bool(enabled)
+        self.draw_mode_kind = str(mode_kind or "beam")
+        self.draw_required_nodes = max(2, int(required_nodes))
         self.draw_first_node = None
+        self.draw_nodes.clear()
         self.draw_cursor = None
         self.setCursor(Qt.CrossCursor if enabled else Qt.ArrowCursor)
         self.update()
@@ -408,7 +474,28 @@ class Viewport(QWidget):
         self.reaction_results = None
         self.reaction_scenario = ""
         self.show_reactions = False
+        self.design_ratios.clear()
+        self.design_status.clear()
+        self.show_design_ratios = False
         self.stop_animation()
+        self.update()
+
+    def set_design_ratios(self, ratios: Dict[int, float],
+                          statuses: Optional[Dict[int, str]] = None,
+                          show_labels: bool = True,
+                          title: str = "CSA S6-19") -> None:
+        """Display color-coded steel design D/C ratios on elements."""
+        self.design_ratios = {int(k): float(v) for k, v in ratios.items()}
+        self.design_status = {int(k): str(v) for k, v in (statuses or {}).items()}
+        self.show_design_labels = bool(show_labels)
+        self.design_code_label = title or "CSA S6-19"
+        self.show_design_ratios = bool(self.design_ratios)
+        self.update()
+
+    def clear_design_ratios(self) -> None:
+        self.design_ratios.clear()
+        self.design_status.clear()
+        self.show_design_ratios = False
         self.update()
 
     # ------------------------------------------------------------- selection
@@ -657,14 +744,36 @@ class Viewport(QWidget):
                         "bearing": theme.ELEM_DEVICE,
                         "isolator": theme.ELEM_ISOLATOR,
                         "damper": theme.ELEM_DAMPER,
-                        "shell": theme.ELEM_SHELL}.get(e.kind, theme.ELEM_BEAM)
+                        "shell": theme.ELEM_SHELL,
+                        "brick": theme.ELEM_SOLID,
+                        "bbar_brick": theme.ELEM_SOLID,
+                        "ssp_brick": theme.ELEM_SOLID,
+                        "tet": theme.ELEM_SOLID}.get(e.kind, theme.ELEM_BEAM)
                 if selected:
                     pen = QPen(theme.SELECTED, 3.4)
+                elif self.show_design_ratios and self.design_ratios:
+                    if tag in self.design_ratios:
+                        ratio = self.design_ratios[tag]
+                        pen = QPen(dc_color(ratio), 4.4 if ratio > 1.0 else 3.6)
+                    else:
+                        pen = QPen(QColor("#c5d0dc"), 1.2)
                 elif self.show_deformed and dproj:
                     pen = QPen(QColor("#c3cdd9"), 1.2, Qt.DashLine)
                 else:
                     pen = QPen(base, 2.6 if e.kind in (
                         "beam", "force_beam", "disp_beam") else 1.9)
+                if e.kind in SOLID_KINDS:
+                    if self.show_deformed and dproj and not selected:
+                        fill = None
+                    else:
+                        fill = QColor(base.red(), base.green(), base.blue(),
+                                      64 if selected else 26)
+                        if selected:
+                            fill = QColor(theme.SELECTED.red(),
+                                          theme.SELECTED.green(),
+                                          theme.SELECTED.blue(), 64)
+                    _draw_solid(p, pts, e.kind, pen, fill)
+                    continue
                 p.setPen(pen)
                 poly = QPolygonF([QPointF(s[0], s[1]) for s in pts])
                 if e.kind == "shell" and len(pts) >= 4:
@@ -688,6 +797,13 @@ class Viewport(QWidget):
                 items2.append((sum(s[2] for s in pts) / len(pts), tag, e, pts))
             items2.sort(key=lambda x: -x[0])
             for depth, tag, e, pts in items2:
+                if e.kind in SOLID_KINDS:
+                    dpen = QPen(theme.DEFORMED, 2.0)
+                    dfill = QColor(theme.DEFORMED.red(),
+                                   theme.DEFORMED.green(),
+                                   theme.DEFORMED.blue(), 28)
+                    _draw_solid(p, pts, e.kind, dpen, dfill)
+                    continue
                 p.setPen(QPen(theme.DEFORMED, 2.8 if e.kind in (
                     "beam", "force_beam", "disp_beam") else 2.0))
                 p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in pts]))
@@ -773,6 +889,7 @@ class Viewport(QWidget):
 
         # ---- element drawing preview ----------------------------------
         if (self.draw_element_mode and self.project
+                and self.draw_required_nodes == 2
                 and self.draw_first_node in self.project.nodes):
             start = proj.get(self.draw_first_node)
             if start:
@@ -783,6 +900,49 @@ class Viewport(QWidget):
                 p.setPen(QPen(QColor(theme.ORANGE), 2.2))
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(QPointF(start[0], start[1]), 7, 7)
+        elif (self.draw_element_mode and self.project
+                and self.draw_required_nodes > 2 and self.draw_nodes):
+            picked_pts = [proj.get(t) for t in self.draw_nodes if proj.get(t) is not None]
+            if len(picked_pts) >= 3:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(QColor(232, 98, 44, 42)))
+                p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[:4]]))
+            if len(picked_pts) >= 7:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(QColor(232, 98, 44, 42)))
+                p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[4:]]))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(theme.ORANGE), 1.8, Qt.DashLine))
+            if len(picked_pts) >= 2:
+                for i in range(min(3, len(picked_pts) - 1)):
+                    p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
+                               QPointF(picked_pts[i + 1][0], picked_pts[i + 1][1]))
+                if len(picked_pts) >= 4:
+                    p.drawLine(QPointF(picked_pts[3][0], picked_pts[3][1]),
+                               QPointF(picked_pts[0][0], picked_pts[0][1]))
+                for i in range(4, len(picked_pts) - 1):
+                    p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
+                               QPointF(picked_pts[i + 1][0], picked_pts[i + 1][1]))
+                if len(picked_pts) == 8:
+                    p.drawLine(QPointF(picked_pts[7][0], picked_pts[7][1]),
+                               QPointF(picked_pts[4][0], picked_pts[4][1]))
+                for i in range(4):
+                    if i + 4 < len(picked_pts):
+                        p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
+                                   QPointF(picked_pts[i + 4][0], picked_pts[i + 4][1]))
+            if self.draw_cursor is not None and picked_pts:
+                last = picked_pts[-1]
+                p.drawLine(QPointF(last[0], last[1]),
+                           QPointF(self.draw_cursor.x(), self.draw_cursor.y()))
+            p.setFont(QFont("Segoe UI", 8, QFont.Bold))
+            for idx, s in enumerate(picked_pts, start=1):
+                p.setPen(QPen(QColor(theme.ORANGE), 2.2))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(QPointF(s[0], s[1]), 7, 7)
+                p.drawText(QPointF(s[0] + 8, s[1] - 6), str(idx))
+
+        if self.show_design_ratios and self.design_ratios and self.show_design_labels:
+            self._draw_design_labels(p, proj)
 
         # ---- triad, HUD, band -----------------------------------------
         if self.show_axes:
@@ -790,6 +950,8 @@ class Viewport(QWidget):
         self._draw_hud(p, w, h)
         if self.show_reactions and self.reaction_results and self.reaction_legend:
             self._draw_reaction_legend(p, w, h, _expand_reaction_components(self.reaction_components))
+        if self.show_design_ratios and self.design_ratios:
+            self._draw_design_legend(p, w, h)
         if self._band is not None:
             p.setPen(QPen(QColor(theme.ACCENT), 1.2, Qt.DashLine))
             p.setBrush(QBrush(QColor(15, 111, 184, 28)))
@@ -823,9 +985,23 @@ class Viewport(QWidget):
         for _depth, tag, e, base, screen in items:
             selected = tag in self.sel_elements
             hover = tag == self._hover_elem
-            base_color = theme.ELEM_TRUSS if e.kind == "truss" else theme.ELEM_BEAM
-            color = QColor(theme.SELECTED if selected else
-                           (theme.ACCENT if hover else base_color))
+            base_color = (theme.ELEM_SOLID if e.kind in SOLID_KINDS
+                          else (theme.ELEM_TRUSS if e.kind == "truss" else theme.ELEM_BEAM))
+            dc_active = self.show_design_ratios and bool(self.design_ratios)
+            if dc_active and not selected and not hover:
+                if tag in self.design_ratios:
+                    color = dc_color(self.design_ratios[tag])
+                else:
+                    color = QColor("#b8c4d0")
+            else:
+                color = QColor(theme.SELECTED if selected else
+                               (theme.ACCENT if hover else base_color))
+            if e.kind in SOLID_KINDS:
+                pen = QPen(color, 2.4 if selected else 1.4)
+                fill = QColor(color.red(), color.green(), color.blue(),
+                              75 if selected else 42)
+                _draw_solid(p, screen, e.kind, pen, fill)
+                continue
             if e.kind == "shell" and len(screen) >= 4:
                 p.setPen(QPen(color, 2.2 if selected else 1.4))
                 p.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 55)))
@@ -1174,6 +1350,73 @@ class Viewport(QWidget):
             p.setPen(QPen(QColor("#166534")))
             p.drawText(QPointF(offset_pts[0][0] + 6, offset_pts[0][1] - 6), label)
 
+    def _draw_design_labels(self, p: QPainter, proj) -> None:
+        if not self.project or not self.design_ratios:
+            return
+        if len(self.design_ratios) > 500:
+            return
+        p.setFont(QFont("Segoe UI", 7, QFont.Bold))
+        fm = p.fontMetrics()
+        for tag, ratio in self.design_ratios.items():
+            e = self.project.elements.get(tag)
+            if e is None or not self.is_element_visible(tag, e):
+                continue
+            pts = [proj.get(t) for t in e.nodes[:2]]
+            if len(pts) < 2 or any(s is None for s in pts):
+                continue
+            mx = 0.5 * (pts[0][0] + pts[1][0])
+            my = 0.5 * (pts[0][1] + pts[1][1])
+            txt = f"{ratio:.2f}"
+            tw = fm.horizontalAdvance(txt) + 8
+            th = fm.height() + 2
+            rect = QRectF(mx - 0.5 * tw, my - 0.5 * th, tw, th)
+            col = dc_color(ratio)
+            p.setPen(QPen(col, 1.0))
+            p.setBrush(QBrush(QColor(255, 255, 255, 228)))
+            p.drawRoundedRect(rect, 3, 3)
+            p.setPen(QPen(col))
+            p.drawText(rect, Qt.AlignCenter, txt)
+        p.setBrush(Qt.NoBrush)
+
+    def _draw_design_legend(self, p: QPainter, w: int, h: int) -> None:
+        bands = (
+            ("< 0.50", "#0284c7"),
+            ("0.50 – 0.70", "#16a34a"),
+            ("0.70 – 0.90", "#ca8a04"),
+            ("0.90 – 1.00", "#ea580c"),
+            ("> 1.00 (Fail)", "#dc2626"),
+        )
+        max_dc = max(self.design_ratios.values())
+        fails = sum(1 for v in self.design_ratios.values() if v > 1.0)
+        title = f"{self.design_code_label} D/C Ratio"
+        summary = f"Max: {max_dc:.2f} · Fail: {fails}/{len(self.design_ratios)}"
+        p.setFont(QFont("Segoe UI", 8))
+        fm = p.fontMetrics()
+        bw = max(fm.horizontalAdvance(title), fm.horizontalAdvance(summary),
+                 *(fm.horizontalAdvance(lbl) + 26 for lbl, _ in bands)) + 20
+        row_h = fm.height() + 3
+        bh = 12 + (len(bands) + 2) * row_h + 4
+        bx = w - bw - 12
+        by = 10
+        if self.show_diagrams and self.diagram_results:
+            by += 130
+        p.setPen(QPen(QColor(theme.BORDER), 1.0))
+        p.setBrush(QBrush(QColor(255, 255, 255, 232)))
+        p.drawRoundedRect(QRectF(bx, by, bw, bh), 4, 4)
+        p.setPen(QPen(QColor(theme.ACCENT_DARK)))
+        p.drawText(QPointF(bx + 10, by + 16), title)
+        y = by + 16 + row_h
+        for lbl, hex_col in bands:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(QColor(hex_col)))
+            p.drawRoundedRect(QRectF(bx + 10, y - 9, 14, 9), 2, 2)
+            p.setPen(QPen(QColor("#334155")))
+            p.drawText(QPointF(bx + 30, y), lbl)
+            y += row_h
+        p.setPen(QPen(QColor("#dc2626" if fails else "#16a34a")))
+        p.drawText(QPointF(bx + 10, y + 2), summary)
+        p.setBrush(Qt.NoBrush)
+
     def _draw_mirror_plane(self, p: QPainter, w: int, h: int) -> None:
         if self.project is None or not self.project.nodes or self.mirror_plane is None:
             return
@@ -1278,6 +1521,12 @@ class Viewport(QWidget):
             scen = self.reaction_scenario or self.reaction_results.scenario
             rcomps = "  ".join(self.reaction_components)
             lines.append(f"Reactions: {scen}    {rcomps}" if rcomps else f"Reactions: {scen}")
+        if self.show_design_ratios and self.design_ratios:
+            max_dc = max(self.design_ratios.values())
+            fails = sum(1 for v in self.design_ratios.values() if v > 1.0)
+            lines.append(
+                f"{self.design_code_label} D/C: {len(self.design_ratios)} elems"
+                f"   max {max_dc:.2f}" + (f"   ({fails} fail)" if fails else "   (all pass)"))
         if self.static_results and self.show_deformed:
             sc = self._display_scale()
             lines.append(f"Case: {self.static_results.scenario}    Deformed shape ×{sc:,.1f}")
@@ -1913,17 +2162,39 @@ class Viewport(QWidget):
         if best_node is not None:
             return best_node, None
         best_elem, best_ed = None, 7.0
+        solid_faces = []
         for tag, e in self.project.elements.items():
             if not self.is_element_visible(tag, e):
                 continue
             pts = [self.camera.project(display[t], w, h) for t in e.nodes]
             if any(s is None for s in pts):
                 continue
+            if e.kind in SOLID_KINDS:
+                faces, edges = _solid_topology(e.kind, len(pts))
+                for ia, ib in edges:
+                    a, b = pts[ia], pts[ib]
+                    d = _point_segment_distance(pos.x(), pos.y(), a[0], a[1], b[0], b[1])
+                    if d < best_ed:
+                        best_elem, best_ed = tag, d
+                for face in faces:
+                    fdepth = sum(pts[idx][2] for idx in face) / len(face)
+                    solid_faces.append((fdepth, tag,
+                                        QPolygonF([QPointF(pts[idx][0], pts[idx][1])
+                                                   for idx in face])))
+                continue
             for a, b in zip(pts, pts[1:]):
                 d = _point_segment_distance(pos.x(), pos.y(), a[0], a[1], b[0], b[1])
                 if d < best_ed:
                     best_elem, best_ed = tag, d
-        return None, best_elem
+        if best_elem is not None:
+            return None, best_elem
+        if solid_faces:
+            solid_faces.sort(key=lambda item: item[0])
+            pt = QPointF(pos.x(), pos.y())
+            for _depth, tag, poly in solid_faces:
+                if poly.containsPoint(pt, Qt.OddEvenFill):
+                    return None, tag
+        return None, None
 
     def _rubber_select(self, rect: QRect, additive: bool) -> None:
         if not self.project:
@@ -1957,6 +2228,25 @@ class Viewport(QWidget):
         node, _elem = self._hit(pos)
         if node is None:
             self.statusMessage.emit("Draw element: click an existing node.")
+            return
+        if self.draw_required_nodes > 2:
+            if node in self.draw_nodes:
+                self.statusMessage.emit(
+                    f"Node {node} already picked; choose a different node "
+                    "(Backspace removes last).")
+                return
+            self.draw_nodes.append(node)
+            if len(self.draw_nodes) < self.draw_required_nodes:
+                self.statusMessage.emit(
+                    f"Draw {self.draw_mode_kind}: picked "
+                    f"{len(self.draw_nodes)}/{self.draw_required_nodes} nodes "
+                    f"{self.draw_nodes}; click next node (Backspace undoes, Esc finishes).")
+                self.update()
+                return
+            picked = list(self.draw_nodes)
+            self.draw_nodes.clear()
+            self.multiNodeDrawRequested.emit(self.draw_mode_kind, picked)
+            self.update()
             return
         if self.draw_first_node is None:
             self.draw_first_node = node
@@ -2167,6 +2457,12 @@ class Viewport(QWidget):
         ev.accept()
 
     def keyPressEvent(self, ev) -> None:
+        if ev.key() == Qt.Key_Backspace and self.draw_element_mode and self.draw_nodes:
+            removed = self.draw_nodes.pop()
+            self.statusMessage.emit(
+                f"Removed node {removed} ({len(self.draw_nodes)}/{self.draw_required_nodes} picked).")
+            self.update()
+            return
         if ev.key() == Qt.Key_Escape:
             if self.draw_element_mode:
                 self.set_draw_element_mode(False)

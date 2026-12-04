@@ -13,8 +13,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import theme
-from .model import (ELEMENT_KINDS, Element, ElementLoad, LoadCase, LoadCombination,
-                    Material, NodalLoad, Node, Project, SECTION_SHAPES, Section, fmt)
+from .model import (BRICK_KINDS, ELEMENT_KINDS, Element, ElementLoad,
+                    LoadCase, LoadCombination, Material, NodalLoad, Node,
+                    Project, SECTION_SHAPES, SOLID_KINDS, Section, fmt)
 from .units import UNITS
 
 
@@ -347,12 +348,14 @@ class TablesDialog(QDialog):
                                              if t.item(r, 0)), default=0) + 1, "0", "0", "0"])
         self.page_supports = SupportTablePage(p.nodes.values())
         self.page_elements = TablePage(
-            ["Tag", "Type", "Node1", "Node2", "Node3", "Node4", "Material", "Section", "Thickness"],
-            [[e.tag, e.kind, *[e.nodes[i] if i < len(e.nodes) else "" for i in range(4)],
+            ["Tag", "Type", "Node1", "Node2", "Node3", "Node4",
+             "Node5", "Node6", "Node7", "Node8", "Material", "Section", "Thickness"],
+            [[e.tag, e.kind, *[e.nodes[i] if i < len(e.nodes) else "" for i in range(8)],
               e.mat, e.sec, fmt(u.length(e.thickness), u.length_decimals)]
              for e in p.elements.values()],
             {0: 60, 1: 80}, new_row=lambda t: [max((int(t.item(r, 0).text()) for r in range(t.rowCount())
-                                                    if t.item(r, 0)), default=0) + 1, "beam", "", "", "", "", 1, 1,
+                                                    if t.item(r, 0)), default=0) + 1,
+                                               "beam", "", "", "", "", "", "", "", "", 1, 1,
                                                fmt(u.length(100.0), u.length_decimals)])
         self.page_materials = TablePage(
             ["Tag", "Name", "Type", "E", "Nu", "Density", "fy", "b"],
@@ -577,25 +580,28 @@ class TablesDialog(QDialog):
                 errors.append(f"Element {t}: unknown type '{kind}'")
                 kind = "beam"
             ns = []
-            for text in row[2:6]:
+            for text in row[2:10]:
                 if text.strip():
                     ns.append(tag(text, f"Element {t} node"))
-            need = 4 if kind == "shell" else 2
+            need = 8 if kind in BRICK_KINDS else (4 if kind in ("shell", "tet") else 2)
             if len(ns) != need:
                 errors.append(f"Element {t}: {kind} needs {need} nodes, got {len(ns)}")
             for nt in ns:
                 if nt not in nodes:
                     errors.append(f"Element {t}: node {nt} does not exist")
-            mt = tag(row[6], f"Element {t} material")
-            st = tag(row[7], f"Element {t} section")
+            mt = tag(row[10], f"Element {t} material")
+            if kind in SOLID_KINDS and not row[11].strip():
+                st = next(iter(sections), 1)
+            else:
+                st = tag(row[11], f"Element {t} section")
             if mt not in materials:
                 errors.append(f"Element {t}: material {mt} does not exist")
-            if st not in sections:
+            if kind not in SOLID_KINDS and st not in sections:
                 errors.append(f"Element {t}: section {st} does not exist")
             old = base.elements.get(t)
             elements[t] = Element(t, kind, ns, mt, st,
                                   list(old.vecxz) if (old and old.vecxz) else None,
-                                  UNITS.length_base(num(row[8], f"Element {t} thickness", 100.0)),
+                                  UNITS.length_base(num(row[12], f"Element {t} thickness", 100.0)),
                                   old.group if old else "",
                                   old.behavior if old else "",
                                   dict(old.device) if (old and old.kind == kind) else {},

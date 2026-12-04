@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog,
                                QTextEdit, QVBoxLayout, QWidget)
 
 from . import theme
-from .model import Project, fmt
+from .model import Project, SOLID_KINDS, SOLID_OPENSEES, fmt
 from .opsgen import ModalResults, StaticResults
 from .units import UNITS
 
@@ -160,9 +160,21 @@ class ResultsDialog(QDialog):
                          "Reactions")
 
         frows = []
+        srows = []
         for tag in sorted(r.element_forces):
             f = r.element_forces[tag]
             kind = r.element_kind.get(tag, "")
+            if kind in SOLID_KINDS:
+                if len(f) >= 6:
+                    sxx, syy, szz, sxy, syz, szx = f[:6]
+                    svm = math.sqrt(max(
+                        0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
+                        + 3.0 * (sxy ** 2 + syz ** 2 + szx ** 2),
+                        0.0,
+                    ))
+                    srows.append([tag, SOLID_OPENSEES.get(kind, kind),
+                                  *[_num(UNITS.stress(v)) for v in (sxx, syy, szz, sxy, syz, szx, svm)]])
+                continue
             if kind == "truss":
                 if f:
                     frows.append([tag, "Truss", "axial", _num(UNITS.force(f[0])),
@@ -178,6 +190,11 @@ class ResultsDialog(QDialog):
                                "i and j ends",
                                _table(["Elem", "Type", "End", "N", "Vy", "Vz", "T", "My", "Mz"], frows)),
                          "Element Forces")
+        if srows:
+            self.tabs.addTab(
+                _wrap(f"Solid stresses ({UNITS.stress_unit}) - element Gauss-point average",
+                      _table(["Elem", "Type", "σxx", "σyy", "σzz", "τxy", "τyz", "τzx", "σvm"], srows)),
+                "Solid Stresses")
 
         log = QTextEdit()
         log.setReadOnly(True)
@@ -248,6 +265,8 @@ class ResultsDialog(QDialog):
                 for tag in sorted(self.static.element_forces):
                     f = self.static.element_forces[tag]
                     kind = self.static.element_kind.get(tag, "")
+                    if kind in SOLID_KINDS:
+                        continue
                     if kind == "truss":
                         w.writerow([tag, kind, UNITS.force(f[0]) if f else ""] + [""] * 11)
                         continue
@@ -256,6 +275,29 @@ class ResultsDialog(QDialog):
                             [UNITS.force(v) for v in f[6:9]] +
                             [UNITS.moment(v) for v in f[9:12]])
                     w.writerow([tag, kind] + vals)
+                solid_tags = [
+                    tag for tag in sorted(self.static.element_forces)
+                    if self.static.element_kind.get(tag, "") in SOLID_KINDS
+                    and len(self.static.element_forces[tag]) >= 6
+                ]
+                if solid_tags:
+                    w.writerow([])
+                    w.writerow(["# Solid stresses", self.static.scenario])
+                    w.writerow(["Element", "Type",
+                                f"Sxx ({UNITS.stress_unit})", f"Syy ({UNITS.stress_unit})",
+                                f"Szz ({UNITS.stress_unit})", f"Txy ({UNITS.stress_unit})",
+                                f"Tyz ({UNITS.stress_unit})", f"Tzx ({UNITS.stress_unit})",
+                                f"Svm ({UNITS.stress_unit})"])
+                    for tag in solid_tags:
+                        f = self.static.element_forces[tag]
+                        sxx, syy, szz, sxy, syz, szx = f[:6]
+                        svm = math.sqrt(max(
+                            0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
+                            + 3.0 * (sxy ** 2 + syz ** 2 + szx ** 2),
+                            0.0,
+                        ))
+                        w.writerow([tag, SOLID_OPENSEES.get(self.static.element_kind[tag], ""),
+                                    *[UNITS.stress(v) for v in (sxx, syy, szz, sxy, syz, szx, svm)]])
             if self.modal:
                 w.writerow(["# Modal results"])
                 w.writerow(["Mode", "Eigenvalue", "Period", "Frequency"])

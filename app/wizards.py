@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Tuple
 
-from .model import Element, Node, Project
+from .model import BRICK_KINDS, Element, Node, Project
 
 WIZARDS = {
     "frame2d": ("2D Frame", "Moment frame in the X-Z plane."),
@@ -13,6 +13,7 @@ WIZARDS = {
     "truss2d": ("2D Truss", "Simply supported planar truss with parallel chords."),
     "truss3d": ("3D Truss", "Rectangular space truss with four chords."),
     "bridge": ("Girder Bridge", "Multi-span concrete or steel girder bridge grillage."),
+    "solid_block": ("3D Solid Block", "Meshed 3D solid block using 8-node bricks or 4-node tetrahedra."),
 }
 
 
@@ -45,6 +46,12 @@ class _Builder:
         self._next_element_tag += 1
         self.p.elements[tag] = Element(tag, kind, [i, j], mat, sec,
                                        list(vecxz) if vecxz else None)
+        self.element_count += 1
+
+    def solid(self, nodes: List[int], mat: int, sec: int, kind: str) -> None:
+        tag = self._next_element_tag
+        self._next_element_tag += 1
+        self.p.elements[tag] = Element(tag, kind, list(nodes), mat, sec, None)
         self.element_count += 1
 
     def support(self, tag: int, dx=False, dy=False, dz=False,
@@ -168,6 +175,62 @@ def _bridge(p: Project, b: _Builder, spec: dict) -> None:
             b.support(b.node(x, ys[0], 0.0), False, True, True)
 
 
+def _solid_block(p: Project, b: _Builder, spec: dict) -> None:
+    nx = max(1, int(spec.get("nx", 4)))
+    ny = max(1, int(spec.get("ny", 2)))
+    nz = max(1, int(spec.get("nz", 2)))
+    lx = max(float(spec.get("lx", 4000.0)), 1e-6)
+    ly = max(float(spec.get("ly", 2000.0)), 1e-6)
+    lz = max(float(spec.get("lz", 2000.0)), 1e-6)
+    mat = int(spec.get("mat", 1))
+    sec = next(iter(p.sections), 1)
+    solid_kind = str(spec.get("solid_kind", "brick"))
+    base_support = str(spec.get("base_support", "fixed"))
+
+    xs = [i * lx / nx for i in range(nx + 1)]
+    ys = [j * ly / ny for j in range(ny + 1)]
+    zs = [k * lz / nz for k in range(nz + 1)]
+    grid = [[[b.node(x, y, z) for z in zs] for y in ys] for x in xs]
+
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                n0 = grid[ix][iy][iz]
+                n1 = grid[ix + 1][iy][iz]
+                n2 = grid[ix + 1][iy + 1][iz]
+                n3 = grid[ix][iy + 1][iz]
+                n4 = grid[ix][iy][iz + 1]
+                n5 = grid[ix + 1][iy][iz + 1]
+                n6 = grid[ix + 1][iy + 1][iz + 1]
+                n7 = grid[ix][iy + 1][iz + 1]
+                if solid_kind in BRICK_KINDS:
+                    b.solid([n0, n1, n2, n3, n4, n5, n6, n7], mat, sec, solid_kind)
+                else:
+                    if (ix + iy + iz) % 2 == 0:
+                        tets = (
+                            (n0, n1, n3, n4),
+                            (n1, n2, n3, n6),
+                            (n1, n4, n5, n6),
+                            (n3, n4, n6, n7),
+                            (n1, n3, n4, n6),
+                        )
+                    else:
+                        tets = (
+                            (n0, n1, n2, n5),
+                            (n0, n2, n3, n7),
+                            (n0, n4, n5, n7),
+                            (n2, n5, n6, n7),
+                            (n0, n5, n2, n7),
+                        )
+                    for tet in tets:
+                        b.solid(list(tet), mat, sec, "tet")
+
+    if base_support == "fixed":
+        for ix in range(nx + 1):
+            for iy in range(ny + 1):
+                b.support(grid[ix][iy][0], True, True, True)
+
+
 def generate(project: Project, spec: dict) -> Tuple[int, int]:
     """Create the wizard geometry in ``project``; returns node, element counts."""
     b = _Builder(project)
@@ -175,6 +238,8 @@ def generate(project: Project, spec: dict) -> Tuple[int, int]:
         _frame(project, b, spec)
     elif spec["kind"] in ("truss2d", "truss3d"):
         _truss(project, b, spec)
+    elif spec["kind"] == "solid_block":
+        _solid_block(project, b, spec)
     else:
         _bridge(project, b, spec)
     if "DL" in project.cases:

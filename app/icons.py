@@ -921,6 +921,94 @@ def _draw(p: QPainter, name: str, accent: str) -> None:
         _pen(p, ORANGE, 1.4)
         p.drawLine(QPointF(1.0, 12.0), QPointF(4.0, 12.0))
 
+    elif name == "steel_design":
+        import math as _m
+        pts = [QPointF(12 + 7.5 * _m.cos(2 * _m.pi * i / 12 + _m.pi / 12),
+                       10.5 + 7.5 * _m.sin(2 * _m.pi * i / 12 + _m.pi / 12))
+               for i in range(12)]
+        _fill(p, "#e2eef8")
+        p.drawPolygon(QPolygonF(pts))
+        _pen(p, INK, 1.5)
+        p.drawPolygon(QPolygonF(pts))
+        _fill(p, GREEN)
+        p.drawRoundedRect(QRectF(3.5, 19.2, 6.0, 2.6), 0.8, 0.8)
+        _fill(p, ORANGE)
+        p.drawRoundedRect(QRectF(10.0, 19.2, 5.0, 2.6), 0.8, 0.8)
+        _fill(p, "#dc2626")
+        p.drawRoundedRect(QRectF(15.5, 19.2, 5.0, 2.6), 0.8, 0.8)
+        _pen(p, accent, 1.7)
+        p.drawPolyline([QPointF(9.0, 10.5), QPointF(11.2, 12.8), QPointF(15.5, 8.2)])
+
+    elif name == "draw_truss":
+        _pen(p, GREEN, 2.2)
+        p.drawLine(QPointF(5.5, 18.5), QPointF(18.5, 5.5))
+        for pt in ((5.5, 18.5), (18.5, 5.5)):
+            _fill(p, "#ffffff")
+            p.drawEllipse(QPointF(pt[0], pt[1]), 2.6, 2.6)
+            _pen(p, accent, 1.4)
+            p.drawEllipse(QPointF(pt[0], pt[1]), 2.6, 2.6)
+        _pen(p, ORANGE, 1.6)
+        p.drawLine(QPointF(16.5, 19.0), QPointF(21.5, 19.0))
+        p.drawLine(QPointF(19.0, 16.5), QPointF(19.0, 21.5))
+
+    elif name == "draw_shell":
+        quad = QPolygonF([QPointF(5.0, 7.5), QPointF(16.5, 4.5),
+                          QPointF(19.5, 16.0), QPointF(7.5, 19.0)])
+        _fill(p, "#dce8f5")
+        p.drawPolygon(quad)
+        _pen(p, INK, 1.5)
+        p.drawPolygon(quad)
+        for pt in ((5.0, 7.5), (16.5, 4.5), (19.5, 16.0), (7.5, 19.0)):
+            _dot(p, pt[0], pt[1], 1.5, accent)
+        _pen(p, ORANGE, 1.6)
+        p.drawLine(QPointF(16.5, 18.5), QPointF(21.5, 18.5))
+        p.drawLine(QPointF(19.0, 16.0), QPointF(19.0, 21.0))
+
+    elif name == "draw_solid":
+        top = QPolygonF([QPointF(12, 3.5), QPointF(19.5, 7.5),
+                         QPointF(12, 11.5), QPointF(4.5, 7.5)])
+        left = QPolygonF([QPointF(4.5, 7.5), QPointF(12, 11.5),
+                          QPointF(12, 20.5), QPointF(4.5, 16.5)])
+        right = QPolygonF([QPointF(12, 11.5), QPointF(19.5, 7.5),
+                           QPointF(19.5, 16.5), QPointF(12, 20.5)])
+        _fill(p, "#dcebe7")
+        p.drawPolygon(top)
+        _fill(p, "#c6ded8")
+        p.drawPolygon(left)
+        _fill(p, "#b0d1c9")
+        p.drawPolygon(right)
+        _pen(p, "#4d8b7d", 1.5)
+        p.drawPolygon(top)
+        p.drawPolygon(left)
+        p.drawPolygon(right)
+        for pt in ((12, 3.5), (19.5, 7.5), (12, 11.5), (4.5, 7.5),
+                   (4.5, 16.5), (12, 20.5), (19.5, 16.5)):
+            _dot(p, pt[0], pt[1], 1.3, accent)
+        _pen(p, ORANGE, 1.6)
+        p.drawLine(QPointF(16.5, 19.0), QPointF(21.5, 19.0))
+        p.drawLine(QPointF(19.0, 16.5), QPointF(19.0, 21.5))
+
+    elif name == "solid_block":
+        top = QPolygonF([QPointF(12, 3.5), QPointF(19.5, 7.5),
+                         QPointF(12, 11.5), QPointF(4.5, 7.5)])
+        left = QPolygonF([QPointF(4.5, 7.5), QPointF(12, 11.5),
+                          QPointF(12, 20.5), QPointF(4.5, 16.5)])
+        right = QPolygonF([QPointF(12, 11.5), QPointF(19.5, 7.5),
+                           QPointF(19.5, 16.5), QPointF(12, 20.5)])
+        _fill(p, "#dcebe7")
+        p.drawPolygon(top)
+        _fill(p, "#c6ded8")
+        p.drawPolygon(left)
+        _fill(p, "#b0d1c9")
+        p.drawPolygon(right)
+        _pen(p, "#4d8b7d", 1.5)
+        p.drawPolygon(top)
+        p.drawPolygon(left)
+        p.drawPolygon(right)
+        for pt in ((12, 3.5), (19.5, 7.5), (12, 11.5), (4.5, 7.5),
+                   (4.5, 16.5), (12, 20.5), (19.5, 16.5)):
+            _dot(p, pt[0], pt[1], 1.3, INK)
+
     else:  # generic square
         _pen(p, "#8ea6bd")
         p.drawRect(QRectF(5, 5, 14, 14))

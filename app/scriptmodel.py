@@ -331,6 +331,24 @@ class ScriptModelRecorder:
                 sec = self._section_for(p, 1.0, 1.0, 1.0, 1.0)
                 p.elements[tag] = Element(tag, "shell", shell_nodes, mat_tag,
                                           sec, None, thickness)
+            elif kind in ("stdbrick", "bbarbrick", "sspbrick") and len(a) >= 10:
+                solid_kind = {"stdbrick": "brick", "bbarbrick": "bbar_brick",
+                              "sspbrick": "ssp_brick"}[kind]
+                solid_nodes = [int(v) for v in a[1:9]]
+                mat_tag = int(a[9])
+                if mat_tag not in p.materials:
+                    p.materials[mat_tag] = Material(mat_tag, f"Solid material {mat_tag}")
+                sec = self._section_for(p, 1.0, 1.0, 1.0, 1.0)
+                p.elements[tag] = Element(tag, solid_kind, solid_nodes, mat_tag,
+                                          sec, None)
+            elif kind == "fournodetetrahedron" and len(a) >= 6:
+                solid_nodes = [int(v) for v in a[1:5]]
+                mat_tag = int(a[5])
+                if mat_tag not in p.materials:
+                    p.materials[mat_tag] = Material(mat_tag, f"Solid material {mat_tag}")
+                sec = self._section_for(p, 1.0, 1.0, 1.0, 1.0)
+                p.elements[tag] = Element(tag, "tet", solid_nodes, mat_tag,
+                                          sec, None)
             else:
                 self.warnings.append(f"unsupported element type: {rec['kind']}")
 

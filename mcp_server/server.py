@@ -52,12 +52,13 @@ from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 from app import (groundmotion, hinge_catalog, live_load as live_load_engine,
                  moment_curvature as moment_curvature_engine, opsgen, tcl,
                  wizards)
-from app import section_property
-from app.model import (BoundaryConstraint, Element, ElementLoad,  # noqa: E402
+from app import section_property, steel_design
+from app.model import (BRICK_KINDS, BoundaryConstraint, Element, ElementLoad,  # noqa: E402
                        GroundMotionRecord, HingeDefinition, Lane, LoadCase,
                        LoadCombination, Material, NodalLoad, Node, Project,
-                       ResponseSpectrumCase, Section, SpringSupport,
-                       TimeHistoryCase, default_project)
+                       ResponseSpectrumCase, SOLID_KINDS, Section,
+                       SpringSupport, TET_KINDS, TimeHistoryCase,
+                       default_project, flip_solid_nodes)
 from mcp_server.gui import GuiClient  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -74,6 +75,7 @@ class State:
         self.time_history: Optional[opsgen.TimeHistoryResults] = None
         self.spectrum: Optional[opsgen.ResponseSpectrumResults] = None
         self.live_load: Optional[dict] = None
+        self.steel_design: Optional[steel_design.SteelDesignResults] = None
         self.gui = GuiClient()
         self.synced_nodes: int = 0
 
@@ -223,6 +225,7 @@ def _changed(label: str, sync: bool = True) -> dict:
     STATE.time_history = None
     STATE.spectrum = None
     STATE.live_load = None
+    STATE.steel_design = None
     if sync:
         _sync_gui()
     return {"ok": True, "action": label}
@@ -303,6 +306,7 @@ def project_new(title: str = "Untitled") -> dict:
     STATE.static = None
     STATE.modal = None
     STATE.live_load = None
+    STATE.steel_design = None
     STATE.synced_nodes = 0
     _sync_gui(fit=True)
     return _summary()
@@ -321,6 +325,7 @@ def project_open(path: str) -> dict:
     STATE.static = None
     STATE.modal = None
     STATE.live_load = None
+    STATE.steel_design = None
     STATE.synced_nodes = 0
     _sync_gui(fit=True)
     return _summary()
@@ -487,6 +492,8 @@ def mirror_nodes(tags: List[int], plane: str = "YZ", copy: bool = True,
             e = _p().elements[t]
             if e.kind == "shell":
                 e.nodes = list(reversed(e.nodes))
+            elif e.kind in SOLID_KINDS:
+                e.nodes = flip_solid_nodes(e.kind, e.nodes)
         _changed(f"mirror {len(tags)} node(s) in place")
         return {"ok": True, "nodes": list(tags), "elements": sorted(elem_set)}
 
@@ -507,6 +514,8 @@ def mirror_nodes(tags: List[int], plane: str = "YZ", copy: bool = True,
         nodes = [mapping[n] for n in e.nodes]
         if e.kind == "shell":
             nodes = list(reversed(nodes))
+        elif e.kind in SOLID_KINDS:
+            nodes = flip_solid_nodes(e.kind, nodes)
         new_tag = _p().next_element()
         _p().elements[new_tag] = Element(
             new_tag, e.kind, nodes, e.mat, e.sec,
@@ -545,21 +554,22 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
                  thickness: float = 100.0, behavior: str = "",
                  integration: str = "Lobatto",
                  integration_points: int = 5) -> dict:
-    """Create elements. kind = beam | truss | cable | shell | force_beam | disp_beam.
+    """Create elements. kind = beam | truss | cable | shell | force_beam | disp_beam | brick | bbar_brick | ssp_brick | tet.
 
     For beam/truss/cable/force_beam/disp_beam, 3+ node tags create a chain
-    between consecutive nodes. For shell, tags are taken in groups of four
-    (i, j, k, l). vecxz is the beam local z axis; omit for automatic (global Z,
-    or global X for vertical members). behavior is '', tension or compression
-    for truss elements; cable elements are always tension-only corotTruss
-    elements. Nonlinear frame members use a fibre section and the selected
-    beam integration (Lobatto, Legendre, NewtonCotes or Radau).
+    between consecutive nodes. For shell or tet, tags are taken in groups of
+    four. For brick/bbar_brick/ssp_brick, tags are taken in groups of eight.
+    vecxz is the beam local z axis; omit for automatic (global Z, or global X
+    for vertical members). behavior is '', tension or compression for truss
+    elements; cable elements are always tension-only corotTruss elements.
+    Nonlinear frame members use a fibre section and the selected beam
+    integration (Lobatto, Legendre, NewtonCotes or Radau).
     """
     kind = kind.lower()
     if kind not in ("beam", "truss", "cable", "shell",
-                    "force_beam", "disp_beam"):
-        raise ValueError("kind must be beam, truss, cable, shell, force_beam "
-                         "or disp_beam.")
+                    "force_beam", "disp_beam", *SOLID_KINDS):
+        raise ValueError("kind must be beam, truss, cable, shell, force_beam, "
+                         "disp_beam, brick, bbar_brick, ssp_brick or tet.")
     if behavior not in ("", "tension", "compression"):
         raise ValueError("behavior must be '', tension or compression.")
     if behavior and kind != "truss":
@@ -572,8 +582,9 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
     _require_nodes(node_tags)
     if material not in _p().materials:
         raise ValueError(f"Unknown material {material}. Available: {list(_p().materials)}")
-    if section not in _p().sections:
+    if kind not in SOLID_KINDS and section not in _p().sections:
         raise ValueError(f"Unknown section {section}. Available: {list(_p().sections)}")
+    sec_tag = section if section in _p().sections else next(iter(_p().sections), 1)
     vx = None
     if vecxz is not None:
         vx = [float(v) for v in vecxz]
@@ -584,6 +595,14 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
         if not node_tags or len(node_tags) % 4 != 0:
             raise ValueError("Shell elements need node tags in groups of four.")
         groups = [node_tags[i:i + 4] for i in range(0, len(node_tags), 4)]
+    elif kind in BRICK_KINDS:
+        if not node_tags or len(node_tags) % 8 != 0:
+            raise ValueError("Brick elements need node tags in groups of eight.")
+        groups = [node_tags[i:i + 8] for i in range(0, len(node_tags), 8)]
+    elif kind in TET_KINDS:
+        if not node_tags or len(node_tags) % 4 != 0:
+            raise ValueError("Tetrahedron elements need node tags in groups of four.")
+        groups = [node_tags[i:i + 4] for i in range(0, len(node_tags), 4)]
     else:
         if len(node_tags) < 2:
             raise ValueError("A beam or truss needs at least two nodes.")
@@ -593,8 +612,12 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
     for group in groups:
         if len(set(group)) != len(group):
             raise ValueError("An element cannot reference the same node twice.")
+        if kind in TET_KINDS:
+            probe = Element(0, kind, group, material, sec_tag)
+            if _p().element_signed_volume(probe) < 0.0:
+                group = flip_solid_nodes(kind, group)
         tag = _p().next_element()
-        _p().elements[tag] = Element(tag, kind, group, material, section, vx,
+        _p().elements[tag] = Element(tag, kind, group, material, sec_tag, vx,
                                      thickness, behavior=behavior,
                                      integration=integration,
                                      integration_points=int(integration_points))
@@ -745,6 +768,30 @@ def generate_bridge(spans: int = 3, span_length: float = 30000.0,
         "span_length": float(span_length), "width": float(width),
         "girders": int(girders), "cross_spacing": float(cross_spacing),
         "girder_sec": girder_section, "cross_sec": cross_section}, replace)
+
+
+@server.tool()
+@_locked
+def generate_solid_block(solid_kind: str = "brick", lx: float = 4000.0,
+                         ly: float = 2000.0, lz: float = 2000.0,
+                         nx: int = 4, ny: int = 2, nz: int = 2,
+                         material: int = 1, base_support: str = "fixed",
+                         replace: bool = True) -> dict:
+    """Generate a 3D solid continuum block of bricks or tetrahedra.
+
+    solid_kind = brick | bbar_brick | ssp_brick | tet.
+    base_support = fixed | pinned | none.
+    Dimensions lx, ly, lz are in mm.
+    """
+    if solid_kind not in ("brick", "bbar_brick", "ssp_brick", "tet"):
+        raise ValueError("solid_kind must be brick, bbar_brick, ssp_brick or tet.")
+    if base_support not in ("fixed", "pinned", "none"):
+        raise ValueError("base_support must be fixed, pinned or none.")
+    return _wizard_result("solid_block", {
+        "kind": "solid_block", "solid_kind": solid_kind, "mat": int(material),
+        "lx": float(lx), "ly": float(ly), "lz": float(lz),
+        "nx": int(nx), "ny": int(ny), "nz": int(nz),
+        "base_support": base_support}, replace)
 
 
 @server.tool()
@@ -1067,13 +1114,15 @@ def add_section(name: str, shape: str = "Rectangle", b: float = 300.0,
                 outline_inner: Optional[List[List[float]]] = None) -> dict:
     """Add a section.
 
-    shape = Rectangle | Circle | Hexagon | Octagon | Box | Pipe | I-Shape |
-    L-Shape | T-Shape | User.  For User, A/Iy/Iz/J are used as given; other
-    shapes compute them from dimensions (mm, mm^4).  outline_outer/inner are
-    optional local (y, z) outlines for custom-section preview and 3D drawing.
+    shape = Rectangle | Circle | Hexagon | Octagon | Box | Pipe |
+    HollowDodecagon | I-Shape | L-Shape | T-Shape | User.  For User,
+    A/Iy/Iz/J are used as given; other shapes compute them from dimensions
+    (mm, mm^4).  outline_outer/inner are optional local (y, z) outlines for
+    custom-section preview and 3D drawing.
     """
     if shape not in ("Rectangle", "Circle", "Hexagon", "Octagon", "Box",
-                     "Pipe", "I-Shape", "L-Shape", "T-Shape", "User"):
+                     "Pipe", "HollowDodecagon", "I-Shape", "L-Shape",
+                     "T-Shape", "User"):
         raise ValueError("Unsupported section shape.")
     tag = _p().next_section()
     s = Section(tag, name, shape, b, h, d, t, tw, tf, A, Iy, Iz, J)
@@ -1101,8 +1150,8 @@ def section_properties(shape: str = "IShape", b: float = 200.0,
     """Section Property Pro: area, inertias, J and Cw for a parametric shape.
 
     shape is IShape, TShape, CShape, LShape, Rectangle, RectHollow, OpenBox,
-    SolidCircle, Pipe, Hexagon, Octagon, DoubleAngle, DoubleChannel or
-    OctagonHole.  Dimensions are mm.  The returned section_fields mapping is
+    SolidCircle, Pipe, Hexagon, Octagon, HollowDodecagon, DoubleAngle,
+    DoubleChannel or OctagonHole.  Dimensions are mm.  The returned section_fields mapping is
     ready for add_section(shape='User', ...).
     """
     if shape not in section_property.SHAPE_DEFS:
@@ -1665,6 +1714,7 @@ def import_tcl(path: str) -> dict:
     STATE.project = project
     STATE.static = STATE.modal = None
     STATE.pushover = STATE.time_history = STATE.spectrum = None
+    STATE.steel_design = None
     _changed(f"import Tcl {source.name}", sync=True)
     return {"ok": True, "path": str(source), **info}
 
@@ -2396,6 +2446,323 @@ def gui_show_diagram(scenario: str = "",
     return {"ok": True, "showing": "diagram",
             "scenario": scenario or (STATE.static.scenario if STATE.static else ""),
             "components": comps, "result": result}
+
+
+# --------------------------------------------------------------------------- #
+# steel design (CSA S6-19)
+# --------------------------------------------------------------------------- #
+def _end_detail_dict(d: steel_design.EndCheckDetail) -> dict:
+    return {
+        "end": d.end,
+        "combo": d.combo,
+        "N_kN": d.N_kN,
+        "Vy_kN": d.Vy_kN,
+        "Vz_kN": d.Vz_kN,
+        "V_res_kN": d.V_res_kN,
+        "T_kNm": d.T_kNm,
+        "My_kNm": d.My_kNm,
+        "Mz_kNm": d.Mz_kNm,
+        "U1y": d.U1y,
+        "U1z": d.U1z,
+        "axial_dc": d.axial_dc,
+        "bending_dc": d.bending_dc,
+        "interaction_dc": d.interaction_dc,
+        "shear_dc": d.shear_dc,
+        "max_dc": d.max_dc,
+        "mode": d.mode,
+    }
+
+
+def _design_row_dict(r: steel_design.ElementDesignResult) -> dict:
+    g = r.governing
+    return {
+        "elem_tag": r.elem_tag,
+        "section_tag": r.section_tag,
+        "section_name": r.section_name,
+        "shape": r.sec_props.shape,
+        "end": g.end,
+        "governing_combo": g.combo,
+        "L_bay_mm": r.L_bay_mm,
+        "KL_r_max": r.KL_r_max,
+        "N_kN": g.N_kN,
+        "My_kNm": g.My_kNm,
+        "Mz_kNm": g.Mz_kNm,
+        "V_res_kN": g.V_res_kN,
+        "axial_dc": g.axial_dc,
+        "bending_dc": g.bending_dc,
+        "shear_dc": g.shear_dc,
+        "max_dc": g.max_dc,
+        "status": r.status,
+    }
+
+
+@server.tool()
+@_locked
+def generate_s6_19_combos(
+    steel_dead: Optional[List[str]] = None,
+    other_dead: Optional[List[str]] = None,
+    dry_wind: Optional[List[str]] = None,
+    ice_profiles: Optional[List[List[str]]] = None,
+    include_sls: bool = True,
+    replace: bool = True,
+    auto_detect: bool = True,
+) -> dict:
+    """Generate CSA S6-19 highway sign-pole / slender-structure load combinations.
+
+    When auto_detect is True, dead, dry-wind (W00N/T/X), and ice+wind cases
+    are detected from the project and can be overridden by the optional
+    arguments:
+      steel_dead: list of factory steel dead case names (1.10 / 0.95)
+      other_dead: list of other dead/concrete/sign case names (1.20 / 0.90)
+      dry_wind: [wN, wT, wX] case names
+      ice_profiles: list of [tag, ice_case, wN, wT, wX]
+    """
+    spec = (steel_design.detect_s6_19_cases(_p()) if auto_detect
+            else steel_design.SignPoleComboSpec())
+    if steel_dead is not None:
+        spec.steel_dead = [str(c) for c in steel_dead if str(c).strip()]
+    if other_dead is not None:
+        spec.other_dead = [str(c) for c in other_dead if str(c).strip()]
+    if dry_wind is not None:
+        dw = [str(c).strip() for c in dry_wind]
+        spec.dry_wind = (
+            dw[0] if len(dw) > 0 else "",
+            dw[1] if len(dw) > 1 else "",
+            dw[2] if len(dw) > 2 else "",
+        )
+    if ice_profiles is not None:
+        spec.ice_profiles = [
+            (
+                str(p[0]) if len(p) > 0 else "",
+                str(p[1]) if len(p) > 1 else "",
+                str(p[2]) if len(p) > 2 else "",
+                str(p[3]) if len(p) > 3 else "",
+                str(p[4]) if len(p) > 4 else "",
+            )
+            for p in ice_profiles
+        ]
+    spec.include_sls = bool(include_sls)
+
+    combos = steel_design.generate_s6_19_sign_pole_combos(spec)
+    if not combos:
+        raise ValueError("No combinations generated; define Dead/Wind/Ice load cases first.")
+    added = 0
+    for c in combos:
+        if c.name in _p().combos and not replace:
+            continue
+        _p().combos[c.name] = c
+        added += 1
+    _changed(f"generate {added} CSA S6-19 load combinations")
+    uls_names = [c.name for c in combos if not c.name.upper().startswith("SLS")]
+    sls_names = [c.name for c in combos if c.name.upper().startswith("SLS")]
+    return {
+        "ok": True,
+        "added": added,
+        "total_combos": len(_p().combos),
+        "uls_combos": uls_names,
+        "sls_combos": sls_names,
+        "spec": {
+            "steel_dead": spec.steel_dead,
+            "other_dead": spec.other_dead,
+            "dry_wind": list(spec.dry_wind),
+            "ice_profiles": [list(p) for p in spec.ice_profiles],
+        },
+    }
+
+
+@server.tool()
+@_locked
+def run_steel_design_s6_19(
+    combos: Optional[List[str]] = None,
+    elements: Optional[List[int]] = None,
+    steel_only: bool = True,
+    fy_mpa: float = 300.0,
+    use_material_fy: bool = False,
+    e_mpa: float = 200000.0,
+    use_material_e: bool = True,
+    phi_s: float = 0.95,
+    phi_c: float = 0.90,
+    n_buckling: float = 1.34,
+    omega1_mode: str = "fixed",
+    length_mode: str = "auto_bay",
+    L_override_mm: Optional[float] = None,
+    ky_override: Optional[float] = None,
+    kz_override: Optional[float] = None,
+    slenderness_limit: float = 120.0,
+    infer_user_as_dodecagon: bool = True,
+    push_to_gui: bool = True,
+) -> dict:
+    """Run CSA S6-19 steel member design check across selected load combinations.
+
+    If combos is omitted, automatically selects all ULS combinations in the
+    project (or basic load cases if no combinations exist).
+    """
+    if combos:
+        combo_list = [str(c) for c in combos]
+    else:
+        all_combos = list(_p().combos.keys())
+        has_combined = any(
+            c.upper().startswith(("DMAX_", "DSMAX_", "DSMIN_", "DMIN_", "ULS_"))
+            for c in all_combos
+        )
+        if has_combined:
+            combo_list = [
+                c for c in all_combos
+                if c.upper().startswith(("DMAX_", "DSMAX_", "DSMIN_", "DMIN_", "ULS_"))
+            ]
+        else:
+            combo_list = [
+                c for c in all_combos
+                if not c.upper().startswith(("SLS", "U_"))
+            ] or all_combos or list(_p().cases.keys())
+
+    cfg = steel_design.DesignConfig(
+        combos=combo_list,
+        elements=[int(t) for t in elements] if elements else None,
+        steel_only=bool(steel_only),
+        fy_mpa=float(fy_mpa),
+        use_material_fy=bool(use_material_fy),
+        e_mpa=float(e_mpa),
+        use_material_e=bool(use_material_e),
+        phi_s=float(phi_s),
+        phi_c=float(phi_c),
+        n_buckling=float(n_buckling),
+        omega1_mode=str(omega1_mode or "fixed"),
+        length_mode=str(length_mode or "auto_bay"),
+        L_override_mm=float(L_override_mm) if L_override_mm else None,
+        ky_override=float(ky_override) if ky_override else None,
+        kz_override=float(kz_override) if kz_override else None,
+        slenderness_limit=float(slenderness_limit),
+        infer_user_as_dodecagon=bool(infer_user_as_dodecagon),
+    )
+    res = steel_design.run_csa_s6_19_check(_p(), cfg)
+    STATE.steel_design = res
+
+    if push_to_gui and STATE.gui.connected:
+        STATE.gui.call("show_design_ratios", {
+            "show": True,
+            "show_labels": True,
+            "title": "CSA S6-19",
+            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+            "statuses": {str(t): r.status for t, r in res.elements.items()},
+        })
+
+    top = sorted(res.elements.values(), key=lambda r: -r.governing.max_dc)[:10]
+    return {
+        "ok": True,
+        "solver_mode": res.solver_mode,
+        "checked_elements": len(res.elements),
+        "skipped_elements": len(res.skipped_elements),
+        "combos_checked": len(res.combos_checked),
+        "pass_count": res.pass_count,
+        "fail_count": res.fail_count,
+        "max_dc": res.max_dc,
+        "max_dc_elem": res.max_dc_elem,
+        "top_elements": [_design_row_dict(r) for r in top],
+    }
+
+
+@server.tool()
+@_locked
+def get_steel_design_results(
+    element_tag: Optional[int] = None,
+    include_html: bool = False,
+    status_filter: str = "all",
+) -> dict:
+    """Return the CSA S6-19 design check table or a single element's full report.
+
+    element_tag: if provided, returns detailed resistances, End I/J checks,
+      top governing combinations, and optional html_report for that element.
+    status_filter: 'all' | 'fail' | 'pass' (when listing all elements).
+    """
+    if STATE.steel_design is None:
+        raise ValueError("No steel design results. Call run_steel_design_s6_19 first.")
+    res = STATE.steel_design
+
+    if element_tag is not None:
+        tag = int(element_tag)
+        if tag not in res.elements:
+            raise ValueError(f"Element {tag} not in steel design results.")
+        r = res.elements[tag]
+        sp = r.sec_props
+        out = {
+            "elem_tag": r.elem_tag,
+            "section_tag": r.section_tag,
+            "section_name": r.section_name,
+            "material_name": r.material_name,
+            "elem_kind": r.elem_kind,
+            "status": r.status,
+            "section": {
+                "shape": sp.shape,
+                "A": sp.A, "Iy": sp.Iy, "Iz": sp.Iz, "J": sp.J,
+                "Sy": sp.Sy, "Sz": sp.Sz, "ry": sp.ry, "rz": sp.rz,
+                "d_af": sp.d_af, "t": sp.t,
+                "b_over_t": sp.b_over_t, "class3_limit": sp.class3_limit,
+                "section_class": sp.section_class, "class_ok": sp.class_ok,
+                "inferred_dodecagon": sp.inferred_dodecagon,
+            },
+            "L_elem_mm": r.L_elem_mm,
+            "L_bay_mm": r.L_bay_mm,
+            "bay_elements": r.bay_elements,
+            "Ky": r.Ky, "Kz": r.Kz,
+            "KL_r_y": r.KL_r_y, "KL_r_z": r.KL_r_z, "KL_r_max": r.KL_r_max,
+            "slender_limit": r.slender_limit, "slender_ok": r.slender_ok,
+            "fy_mpa": r.fy_mpa, "e_mpa": r.e_mpa,
+            "phi_s": r.phi_s, "phi_c": r.phi_c, "n_buckling": r.n_buckling,
+            "lam": r.lam,
+            "Tr_kN": r.Tr_kN, "Cr_kN": r.Cr_kN,
+            "Cey_kN": r.Cey_kN, "Cez_kN": r.Cez_kN,
+            "Mry_kNm": r.Mry_kNm, "Mrz_kNm": r.Mrz_kNm,
+            "Vry_kN": r.Vry_kN, "Vrz_kN": r.Vrz_kN,
+            "end_i": _end_detail_dict(r.end_i),
+            "end_j": _end_detail_dict(r.end_j),
+            "governing": _end_detail_dict(r.governing),
+            "top_combos": [_end_detail_dict(d) for d in r.top_combos],
+        }
+        if include_html:
+            out["html_report"] = steel_design.format_element_report_html(r, res.config)
+        return out
+
+    mode = str(status_filter or "all").lower()
+    rows = []
+    for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc):
+        if mode == "fail" and r.status == "PASS":
+            continue
+        if mode == "pass" and r.status != "PASS":
+            continue
+        rows.append(_design_row_dict(r))
+    return {
+        "checked_elements": len(res.elements),
+        "pass_count": res.pass_count,
+        "fail_count": res.fail_count,
+        "max_dc": res.max_dc,
+        "max_dc_elem": res.max_dc_elem,
+        "combos_checked": len(res.combos_checked),
+        "rows": rows,
+    }
+
+
+@server.tool()
+@_locked
+def gui_show_design_ratios(show: bool = True, show_labels: bool = True) -> dict:
+    """Show or hide CSA S6-19 D/C ratio colors and labels in the attached GUI."""
+    if not STATE.gui.connected:
+        raise ValueError("No GUI attached. Call gui_connect first.")
+    if not show:
+        STATE.gui.call("show_design_ratios", {"show": False})
+        return {"ok": True, "showing": False}
+    if STATE.steel_design is None:
+        raise ValueError("No steel design results. Call run_steel_design_s6_19 first.")
+    res = STATE.steel_design
+    STATE.gui.call("show_design_ratios", {
+        "show": True,
+        "show_labels": bool(show_labels),
+        "title": "CSA S6-19",
+        "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+        "statuses": {str(t): r.status for t, r in res.elements.items()},
+    })
+    return {"ok": True, "showing": True, "elements": len(res.elements),
+            "max_dc": res.max_dc}
 
 
 # --------------------------------------------------------------------------- #

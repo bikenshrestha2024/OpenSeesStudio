@@ -18,7 +18,8 @@ import openseespy.opensees as ops
 
 from .model import (Element, ElementLoad, Material, Node, Project, Section,
                     ResponseSpectrumCase, TimeHistoryCase, G_ACC,
-                    DEVICE_KINDS)
+                    DEVICE_KINDS, BRICK_KINDS, TET_KINDS, SOLID_KINDS,
+                    SOLID_OPENSEES)
 from .groundmotion import load_ground_motion
 from .hinge_catalog import MATERIALS, SPRING_HINGE_MATERIALS, build_command
 
@@ -244,13 +245,31 @@ def _section_fiber_mesh(sec: Section):
     tw = max(float(getattr(sec, "tw", 0.0) or 0.0), 0.0)
     tf = max(float(getattr(sec, "tf", 0.0) or 0.0), 0.0)
     shape = getattr(sec, "shape", "Rectangle")
+    fibers = []
     if shape in ("Circle", "Pipe", "Hexagon", "Octagon"):
         b = h = max(float(getattr(sec, "d", 0.0) or 0.0), 1.0)
+    elif shape == "HollowDodecagon":
+        d_af = max(float(getattr(sec, "d", 0.0) or 0.0), 1.0)
+        t_w = max(min(t, 0.45 * d_af), 0.5)
+        n = 12
+        cos_p = math.cos(math.pi / n)
+        r_mid = 0.5 * (d_af - t_w) / cos_p
+        side_mid = 2.0 * r_mid * math.sin(math.pi / n)
+        nsub = 3
+        for i in range(n):
+            a0 = 2.0 * math.pi * i / n + math.pi / n
+            a1 = 2.0 * math.pi * (i + 1) / n + math.pi / n
+            y0, z0 = r_mid * math.cos(a0), r_mid * math.sin(a0)
+            y1, z1 = r_mid * math.cos(a1), r_mid * math.sin(a1)
+            seg_area = side_mid * t_w / nsub
+            for k in range(nsub):
+                frac = (k + 0.5) / nsub
+                fibers.append((y0 + frac * (y1 - y0), z0 + frac * (z1 - z0), seg_area))
+        return fibers
 
     def subdiv(length: float, minimum: float, cap: int = 12) -> int:
         return max(2, min(cap, int(round(length / max(minimum, 1.0)))))
 
-    fibers = []
     if shape == "I-Shape":
         tw = max(min(tw, b), 2.0)
         tf = max(min(tf, 0.45 * h), 1.0)
@@ -437,6 +456,57 @@ def _add_spring_hinge(project: Project, element, sec: Section, mat: Material,
     return True
 
 
+def _node_dof_layout(project: Project) -> Tuple[Dict[int, int], Dict[int, int]]:
+    """Determine nodal DOF count (3 for pure-solid nodes, 6 otherwise) and
+    shadow 3-DOF companion tags for nodes shared between solids and 6-DOF items.
+    """
+    solid_nodes = set()
+    other_nodes = set()
+    for e in project.elements.values():
+        if e.kind in SOLID_KINDS:
+            solid_nodes.update(e.nodes)
+        else:
+            other_nodes.update(e.nodes)
+    for c in project.constraints.values():
+        if c.kind in ("rigid_beam", "rigid_diaphragm"):
+            other_nodes.add(c.master)
+            other_nodes.update(c.slaves)
+    for s in project.springs.values():
+        if int(s.dof) > 3:
+            other_nodes.add(s.node)
+
+    shadow_base = max(50_000_000, max(project.nodes, default=0) + 1_000_000)
+    node_ndf: Dict[int, int] = {}
+    solid_shadow: Dict[int, int] = {}
+    for tag in project.nodes:
+        if tag in solid_nodes and tag not in other_nodes:
+            node_ndf[tag] = 3
+        else:
+            node_ndf[tag] = 6
+            if tag in solid_nodes:
+                solid_shadow[tag] = shadow_base + tag
+    return node_ndf, solid_shadow
+
+
+def _pad6(vals) -> List[float]:
+    out = [float(v) for v in (vals or ())]
+    if len(out) < 6:
+        out.extend([0.0] * (6 - len(out)))
+    return out[:6]
+
+
+def _node_disp6(tag: int) -> List[float]:
+    return _pad6(ops.nodeDisp(tag))
+
+
+def _node_reaction6(tag: int) -> List[float]:
+    return _pad6(ops.nodeReaction(tag))
+
+
+def _node_eigen6(tag: int, mode: int) -> List[float]:
+    return _pad6(ops.nodeEigenvector(tag, mode))
+
+
 def build(project: Project, scenario: Optional[str] = None,
           verbose: bool = False,
           pushover: Optional[dict] = None,
@@ -454,6 +524,10 @@ def build(project: Project, scenario: Optional[str] = None,
     if not nodes:
         raise ValueError("The model has no nodes.")
 
+    node_ndf, solid_shadow = _node_dof_layout(project)
+    has_6 = any(ndf == 6 for ndf in node_ndf.values())
+    has_3 = any(ndf == 3 for ndf in node_ndf.values()) or bool(solid_shadow)
+
     ops.wipe()
     ops.model("BasicBuilder", "-ndm", 3, "-ndf", 6)
 
@@ -465,26 +539,43 @@ def build(project: Project, scenario: Optional[str] = None,
 
     # ---- nodes --------------------------------------------------------
     for n in nodes.values():
-        ops.node(n.tag, n.x, n.y, n.z)
+        if node_ndf[n.tag] == 6:
+            ops.node(n.tag, n.x, n.y, n.z)
+    if has_3:
+        ops.model("BasicBuilder", "-ndm", 3, "-ndf", 3)
+        for n in nodes.values():
+            if node_ndf[n.tag] == 3:
+                ops.node(n.tag, n.x, n.y, n.z)
+        for tag, stag in solid_shadow.items():
+            n = nodes[tag]
+            ops.node(stag, n.x, n.y, n.z)
+        if has_6:
+            ops.model("BasicBuilder", "-ndm", 3, "-ndf", 6)
 
     # ---- supports -----------------------------------------------------
     for n in nodes.values():
-        if any(n.support):
-            ops.fix(n.tag, *[1 if b else 0 for b in n.support])
+        ndf = node_ndf[n.tag]
+        if any(n.support[:ndf]):
+            ops.fix(n.tag, *[1 if b else 0 for b in n.support[:ndf]])
 
     # ---- point springs (zeroLength to fixed ground nodes) -------------
+    current_ndf = 6 if (has_6 or not has_3) else 3
     for index, spring in enumerate(sorted(project.springs.values(),
                                           key=lambda s: s.tag)):
         if spring.node not in nodes:
             log.append(f"Spring {spring.tag} skipped: missing node {spring.node}")
             continue
-        if not 1 <= int(spring.dof) <= 6:
-            log.append(f"Spring {spring.tag} skipped: invalid DOF {spring.dof}")
+        ndf = node_ndf[spring.node]
+        if not 1 <= int(spring.dof) <= ndf:
+            log.append(f"Spring {spring.tag} skipped: invalid DOF {spring.dof} for {ndf}-DOF node")
             continue
+        if ndf != current_ndf:
+            ops.model("BasicBuilder", "-ndm", 3, "-ndf", ndf)
+            current_ndf = ndf
         ground_tag = 10_000_000 + index
         xyz = project.node_xyz(spring.node)
         ops.node(ground_tag, *xyz)
-        ops.fix(ground_tag, 1, 1, 1, 1, 1, 1)
+        ops.fix(ground_tag, *([1] * ndf))
         base_tag = 6_000_000 + index * 2
         mat_tag = base_tag
         behavior = str(getattr(spring, "behavior", "") or "")
@@ -536,6 +627,13 @@ def build(project: Project, scenario: Optional[str] = None,
         ops.element("zeroLength", 7_000_000 + index, spring.node, ground_tag,
                     "-mat", mat_tag, "-dir", int(spring.dof))
 
+    if current_ndf != 6 and has_6:
+        ops.model("BasicBuilder", "-ndm", 3, "-ndf", 6)
+
+    # ---- mixed-DOF solid shadow equalDOF ------------------------------
+    for tag, stag in solid_shadow.items():
+        ops.equalDOF(tag, stag, 1, 2, 3)
+
     # ---- rigid links, equalDOF and rigid diaphragms -------------------
     for constraint in sorted(project.constraints.values(), key=lambda c: c.tag):
         if constraint.master not in nodes:
@@ -553,7 +651,11 @@ def build(project: Project, scenario: Optional[str] = None,
             for slave in slaves:
                 ops.rigidLink(link, constraint.master, slave)
         elif constraint.kind == "equal_dof":
-            dofs = [d for d in constraint.dofs if 1 <= int(d) <= 6]
+            max_dof = min(
+                node_ndf.get(constraint.master, 6),
+                min(node_ndf.get(s, 6) for s in slaves),
+            )
+            dofs = [d for d in constraint.dofs if 1 <= int(d) <= max_dof]
             if not dofs:
                 log.append(f"Constraint {constraint.tag}: no valid DOFs")
                 continue
@@ -576,12 +678,28 @@ def build(project: Project, scenario: Optional[str] = None,
     fiber_sections: Dict[Tuple[int, int], int] = {}
     integrations: Dict[Tuple[int, str, int], int] = {}
 
+    solid_ndmats: Dict[int, int] = {}
+
     for e in project.elements.values():
         if len(e.nodes) < 2 or any(t not in nodes for t in e.nodes):
             log.append(f"Element {e.tag} skipped: missing nodes {e.nodes}")
             continue
         mat = project.material_of(e)
         sec = _ensure_section(project.section_of(e))
+
+        if e.kind in SOLID_KINDS:
+            need = 8 if e.kind in BRICK_KINDS else 4
+            if len(e.nodes) < need:
+                log.append(f"Element {e.tag} skipped: {e.kind} needs {need} nodes")
+                continue
+            nmat_tag = solid_ndmats.get(mat.tag)
+            if nmat_tag is None:
+                nmat_tag = 14_000_000 + mat.tag
+                ops.nDMaterial("ElasticIsotropic", nmat_tag, mat.E, mat.nu, mat.rho)
+                solid_ndmats[mat.tag] = nmat_tag
+            mapped = [solid_shadow.get(t, t) for t in e.nodes[:need]]
+            ops.element(SOLID_OPENSEES[e.kind], e.tag, *mapped, nmat_tag)
+            continue
 
         if e.kind == "cable":
             wrapper = 4_000_000 + e.tag
@@ -777,7 +895,12 @@ def build(project: Project, scenario: Optional[str] = None,
             sec = _ensure_section(project.section_of(e))
             if e.kind in DEVICE_KINDS:
                 continue
-            if e.kind == "shell":
+            if e.kind in SOLID_KINDS:
+                vol = project.element_volume(e)
+                m = mat.rho * vol / max(len(e.nodes), 1) * 1e-3
+                for t in e.nodes:
+                    masses[t] = masses.get(t, 0.0) + m
+            elif e.kind == "shell":
                 if len(e.nodes) >= 4:
                     a = 0.5 * abs(_dot(_cross(_sub(project.node_xyz(e.nodes[1]), project.node_xyz(e.nodes[0])),
                                               _sub(project.node_xyz(e.nodes[2]), project.node_xyz(e.nodes[0])))))
@@ -791,13 +914,26 @@ def build(project: Project, scenario: Optional[str] = None,
                 m = mat.rho * sec.A * project.element_length(e) / 2.0 * 1e-3
                 for t in e.nodes[:2]:
                     masses[t] = masses.get(t, 0.0) + m
-        for t, m in masses.items():
-            if m > 0:
+        mass_3 = [(t, m) for t, m in masses.items()
+                  if m > 0 and node_ndf.get(t, 6) == 3]
+        shadow_m = [(solid_shadow[t], m) for t, m in masses.items()
+                    if m > 0 and t in solid_shadow]
+        mass_6 = [(t, m) for t, m in masses.items()
+                  if m > 0 and node_ndf.get(t, 6) == 6]
+        if mass_3 or shadow_m:
+            ops.model("BasicBuilder", "-ndm", 3, "-ndf", 3)
+            for t, m in mass_3:
+                ops.mass(t, m, m, m)
+            for stag, m in shadow_m:
+                ops.mass(stag, m, m, m)
+        if mass_6:
+            ops.model("BasicBuilder", "-ndm", 3, "-ndf", 6)
+            for t, m in mass_6:
                 ops.mass(t, m, m, m, 0.0, 0.0, 0.0)
 
     # ---- loads --------------------------------------------------------
     if scenario:
-        _apply_scenario(project, scenario, log, verbose)
+        _apply_scenario(project, scenario, log, verbose, node_ndf=node_ndf)
 
     return log
 
@@ -811,10 +947,13 @@ def _scenario_factors(project: Project, scenario: str) -> List[Tuple[str, float]
 
 def _apply_scenario(project: Project, scenario: str, log: List[str],
                     verbose: bool = False, ts_base: int = 1,
-                    p_base: int = 1) -> Tuple[int, int]:
+                    p_base: int = 1,
+                    node_ndf: Optional[Dict[int, int]] = None) -> Tuple[int, int]:
     factors = _scenario_factors(project, scenario)
     if not factors:
         raise ValueError(f"Scenario '{scenario}' has no load cases.")
+    if node_ndf is None:
+        node_ndf, _ = _node_dof_layout(project)
 
     ts_tag = ts_base
     p_tag = p_base
@@ -823,25 +962,34 @@ def _apply_scenario(project: Project, scenario: str, log: List[str],
             continue
         ops.timeSeries("Linear", ts_tag)
         ops.pattern("Plain", p_tag, ts_tag, "-fact", factor)
-        _apply_case_loads(project, case_name, log, verbose)
+        _apply_case_loads(project, case_name, log, verbose, node_ndf=node_ndf)
         ts_tag += 1
         p_tag += 1
     return ts_tag, p_tag
 
 
 def _apply_case_loads(project: Project, case: str, log: List[str],
-                      verbose: bool = False) -> None:
+                      verbose: bool = False,
+                      node_ndf: Optional[Dict[int, int]] = None) -> None:
+    if node_ndf is None:
+        node_ndf, _ = _node_dof_layout(project)
     for nl in project.nodal_loads:
         if nl.case != case:
             continue
-        if any(abs(v) > 0 for v in nl.values):
-            ops.load(nl.node, *nl.values)
+        ndf = node_ndf.get(nl.node, 6)
+        if any(abs(v) > 0 for v in nl.values[:ndf]):
+            ops.load(nl.node, *nl.values[:ndf])
+        if ndf == 3 and any(abs(v) > 0 for v in nl.values[3:]):
+            log.append(f"Nodal load on 3-DOF solid node {nl.node}: rotational moments ignored.")
 
     for el in project.elem_loads:
         if el.case != case:
             continue
         e = project.elements.get(el.elem)
         if e is None or len(e.nodes) < 2:
+            continue
+        if e.kind in SOLID_KINDS:
+            log.append(f"Element load on solid {e.tag} skipped: apply nodal loads or self weight")
             continue
         if e.kind == "cable":
             log.append(f"Element load on cable {e.tag} skipped: cable loads "
@@ -874,7 +1022,7 @@ def _apply_case_loads(project: Project, case: str, log: List[str],
 
     sw = project.self_weight.get(case, 0.0)
     if abs(sw) > 1e-12:
-        _apply_self_weight(project, sw, log)
+        _apply_self_weight(project, sw, log, node_ndf=node_ndf)
 
 
 def _project_vec(project: Project, e: Element, vec):
@@ -884,8 +1032,11 @@ def _project_vec(project: Project, e: Element, vec):
     return _dot(vec, y), _dot(vec, z), _dot(vec, _x)
 
 
-def _apply_self_weight(project: Project, factor: float, log: List[str]) -> None:
-    """Apply ρ·A·g (and ρ·A·t·g for shells) in the global -Z direction."""
+def _apply_self_weight(project: Project, factor: float, log: List[str],
+                       node_ndf: Optional[Dict[int, int]] = None) -> None:
+    """Apply ρ·A·g (and ρ·A·t·g for shells, ρ·V·g for solids) in the global -Z direction."""
+    if node_ndf is None:
+        node_ndf, _ = _node_dof_layout(project)
     applied = 0
     # 1 t·mm/s² = 1 N = 1e-3 kN
     kn = 1.0e-3
@@ -899,7 +1050,16 @@ def _apply_self_weight(project: Project, factor: float, log: List[str]) -> None:
         if mat.rho <= 0:
             continue
         w_unit = mat.rho * G_ACC * kn * factor      # kN per mm³ of material
-        if e.kind == "shell":
+        if e.kind in SOLID_KINDS:
+            vol = project.element_volume(e)
+            f = -w_unit * vol / max(len(e.nodes), 1)
+            for t in e.nodes:
+                if node_ndf.get(t, 6) == 3:
+                    ops.load(t, 0.0, 0.0, f)
+                else:
+                    ops.load(t, 0.0, 0.0, f, 0.0, 0.0, 0.0)
+            applied += 1
+        elif e.kind == "shell":
             if len(e.nodes) < 4:
                 continue
             p0 = project.node_xyz(e.nodes[0])
@@ -1006,8 +1166,26 @@ def check_model(project: Project):
         used.update(e.nodes)
         if e.mat not in project.materials:
             errors.append(f"Element {t} references missing material {e.mat}.")
-        if e.sec not in project.sections:
+        if e.kind not in SOLID_KINDS and e.sec not in project.sections:
             errors.append(f"Element {t} references missing section {e.sec}.")
+        if e.kind in SOLID_KINDS:
+            need = 8 if e.kind in BRICK_KINDS else 4
+            if len(e.nodes) != need:
+                errors.append(f"Solid element {t} ({e.kind}) needs {need} nodes.")
+            elif len(set(e.nodes)) != need:
+                errors.append(f"Solid element {t} cannot reuse the same node.")
+            else:
+                mat = project.material_of(e)
+                if mat.E <= 0.0:
+                    errors.append(f"Solid element {t}: material E must be positive.")
+                if not (-1.0 < mat.nu < 0.5):
+                    errors.append(f"Solid element {t}: Poisson's ratio nu must be in (-1, 0.5).")
+                svol = project.element_signed_volume(e)
+                if abs(svol) < 1e-9:
+                    errors.append(f"Solid element {t} has zero or degenerate volume.")
+                elif svol < 0.0:
+                    warnings.append(f"Solid element {t} has inverted node ordering (negative Jacobian).")
+            continue
         length = project.element_length(e)
         if length < 1e-9 and e.kind not in DEVICE_KINDS:
             errors.append(f"Element {t} has zero length.")
@@ -1122,10 +1300,11 @@ def run_static(project: Project, scenario: str) -> StaticResults:
     errors, _warnings = check_model(project)
     if errors:
         raise ValueError("Model check failed:\n• " + "\n• ".join(errors))
+    node_ndf, solid_shadow = _node_dof_layout(project)
     log: List[str] = []
     log += build(project, scenario)
     ops.wipeAnalysis()
-    ops.constraints("Transformation" if project.constraints else "Plain")
+    ops.constraints("Transformation" if (project.constraints or solid_shadow) else "Plain")
     ops.numberer("RCM")
     ops.system("BandGen")
     nonlinear = bool(project.springs) or any(
@@ -1146,12 +1325,20 @@ def run_static(project: Project, scenario: str) -> StaticResults:
 
     res = StaticResults(scenario=scenario, log="\n".join(log))
     for tag in project.nodes:
-        res.displacements[tag] = [float(ops.nodeDisp(tag, i)) for i in range(1, 7)]
-        res.reactions[tag] = [float(ops.nodeReaction(tag, i)) for i in range(1, 7)]
+        res.displacements[tag] = _node_disp6(tag)
+        res.reactions[tag] = _node_reaction6(tag)
     for tag, e in project.elements.items():
         res.element_kind[tag] = e.kind
         try:
-            if e.kind == "truss":
+            if e.kind in SOLID_KINDS:
+                raw = [float(v) for v in (ops.eleResponse(tag, "stresses") or ())]
+                if len(raw) >= 6 and len(raw) % 6 == 0:
+                    ngp = len(raw) // 6
+                    r = [sum(raw[gp * 6 + comp] for gp in range(ngp)) / ngp
+                         for comp in range(6)]
+                else:
+                    r = []
+            elif e.kind == "truss":
                 r = ops.eleResponse(tag, "axialForce")
             elif e.kind == "cable":
                 r = ops.eleResponse(tag, "axialForce")
@@ -1314,7 +1501,7 @@ def run_pushover(project: Project, config: Optional[dict] = None,
         base_shear -= sum(float(ops.nodeReaction(tag, dof))
                           for tag in spring_extra_nodes)
         displacements = {
-            tag: [float(ops.nodeDisp(tag, i)) for i in range(1, 7)]
+            tag: _node_disp6(tag)
             for tag in project.nodes
         }
         rotations: Dict[int, List[float]] = {}
@@ -1384,16 +1571,19 @@ def run_modal(project: Project, nmodes: int = 6) -> ModalResults:
     errors, _warnings = check_model(project)
     if errors:
         raise ValueError("Model check failed:\n• " + "\n• ".join(errors))
+    node_ndf, solid_shadow = _node_dof_layout(project)
     log: List[str] = []
     log += build(project, None)
     ops.wipeAnalysis()
-    ops.constraints("Transformation" if project.constraints else "Plain")
+    ops.constraints("Transformation" if (project.constraints or solid_shadow) else "Plain")
     ops.numberer("RCM")
     ops.system("BandGen")
     ops.algorithm("Linear")
     ops.analysis("Transient")
-    free = 6 * len(project.nodes) - sum(
-        sum(1 for b in n.support if b) for n in project.nodes.values())
+    free = sum(
+        node_ndf[tag] - sum(1 for b in n.support[:node_ndf[tag]] if b)
+        for tag, n in project.nodes.items()
+    )
     n = max(1, min(int(nmodes), max(1, free - 1)))
     solver = str(project.settings.get("eigen_solver", "fullGenLapack"))
     solver_flag = {"genBandArpack": "-genBandArpack",
@@ -1422,7 +1612,7 @@ def run_modal(project: Project, nmodes: int = 6) -> ModalResults:
         res.modes.append(mr)
         shape: Dict[int, List[float]] = {}
         for tag in project.nodes:
-            shape[tag] = [float(ops.nodeEigenvector(tag, i, d)) for d in range(1, 7)]
+            shape[tag] = _node_eigen6(tag, i)
         peak = max((math.sqrt(sum(v * v for v in s[:3])) for s in shape.values()), default=0.0)
         if peak > 0:
             for tag in shape:
@@ -1717,8 +1907,11 @@ def run_response_spectrum(project: Project,
     ops.integrator("Newmark", 0.5, 0.25)
     ops.analysis("Transient")
 
-    free = 6 * len(project.nodes) - sum(
-        sum(1 for b in node.support if b) for node in project.nodes.values())
+    node_ndf, _solid_shadow = _node_dof_layout(project)
+    free = sum(
+        node_ndf[tag] - sum(1 for b in node.support[:node_ndf[tag]] if b)
+        for tag, node in project.nodes.items()
+    )
     n_modes = max(1, min(int(case.n_modes), max(1, free - 1)))
     log.append(f"Response spectrum: {len(periods)} spectrum points, "
                f"{n_modes} modes, direction {case.direction}, "
@@ -1745,7 +1938,7 @@ def run_response_spectrum(project: Project,
             int(case.direction), "-Tn", *periods, "-Sa", *sa_model,
             "-mode", mode)
         modal_disp.append({
-            nid: [float(ops.nodeDisp(nid, dof)) for dof in range(1, 7)]
+            nid: _node_disp6(nid)
             for nid in node_ids
         })
         forces: Dict[int, List[float]] = {}
@@ -1830,6 +2023,10 @@ def run_response_spectrum(project: Project,
 
 
 def export_tcl(project: Project) -> str:
+    node_ndf, solid_shadow = _node_dof_layout(project)
+    has_6 = any(ndf == 6 for ndf in node_ndf.values()) or not node_ndf
+    has_3 = any(ndf == 3 for ndf in node_ndf.values()) or bool(solid_shadow)
+
     L: List[str] = []
     A = L.append
     A("# OpenSees Tcl model generated by OpenSees Studio")
@@ -1844,12 +2041,24 @@ def export_tcl(project: Project) -> str:
     A("")
     A("# ---------------- nodes --------------------")
     for n in project.nodes.values():
-        A(f"node {n.tag} {_num(n.x)} {_num(n.y)} {_num(n.z)}")
+        if node_ndf.get(n.tag, 6) == 6:
+            A(f"node {n.tag} {_num(n.x)} {_num(n.y)} {_num(n.z)}")
+    if has_3:
+        A("model BasicBuilder -ndm 3 -ndf 3")
+        for n in project.nodes.values():
+            if node_ndf.get(n.tag, 6) == 3:
+                A(f"node {n.tag} {_num(n.x)} {_num(n.y)} {_num(n.z)}")
+        for tag, stag in solid_shadow.items():
+            n = project.nodes[tag]
+            A(f"node {stag} {_num(n.x)} {_num(n.y)} {_num(n.z)}")
+        if has_6:
+            A("model BasicBuilder -ndm 3 -ndf 6")
     A("")
     A("# ---------------- supports -----------------")
     for n in project.nodes.values():
-        if any(n.support):
-            A(f"fix {n.tag} " + " ".join("1" if b else "0" for b in n.support))
+        ndf = node_ndf.get(n.tag, 6)
+        if any(n.support[:ndf]):
+            A(f"fix {n.tag} " + " ".join("1" if b else "0" for b in n.support[:ndf]))
     A("")
 
     if project.springs:
@@ -1894,9 +2103,22 @@ def export_tcl(project: Project) -> str:
     tag = 1
     fiber_sections = {}
     integrations = {}
+    solid_ndmats = {}
     for e in project.elements.values():
         mat = project.material_of(e)
         sec = _ensure_section(project.section_of(e))
+        if e.kind in SOLID_KINDS:
+            need = 8 if e.kind in BRICK_KINDS else 4
+            if len(e.nodes) < need:
+                continue
+            nmat_tag = solid_ndmats.get(mat.tag)
+            if nmat_tag is None:
+                nmat_tag = 14_000_000 + mat.tag
+                A(f"nDMaterial ElasticIsotropic {nmat_tag} {_num(mat.E)} {_num(mat.nu)} {_num(mat.rho)}")
+                solid_ndmats[mat.tag] = nmat_tag
+            mapped = " ".join(str(solid_shadow.get(t, t)) for t in e.nodes[:need])
+            A(f"element {SOLID_OPENSEES[e.kind]} {e.tag} {mapped} {nmat_tag}")
+            continue
         if e.kind in DEVICE_KINDS:
             d = e.device or {}
             x, y = _device_orientation(project, e)
@@ -2010,9 +2232,11 @@ def export_tcl(project: Project) -> str:
                   f"{_num(sec.A)} {_num(mat.E)} {_num(mat.G)} {_num(sec.J)} "
                   f"{_num(sec.Iy)} {_num(sec.Iz)} {tag}")
             tag += 1
-    if project.constraints:
+    if project.constraints or solid_shadow:
         A("")
         A("# ---------------- constraints --------------")
+        for tag_m, stag in solid_shadow.items():
+            A(f"equalDOF {tag_m} {stag} 1 2 3")
         for c in sorted(project.constraints.values(), key=lambda item: item.tag):
             if c.kind in ("rigid_beam", "rigid_bar"):
                 link = "beam" if c.kind == "rigid_beam" else "bar"
@@ -2032,8 +2256,10 @@ def export_tcl(project: Project) -> str:
         A(f"timeSeries Linear {ts}")
         A(f"pattern Plain {ts} {ts} {{")
         for nl in project.nodal_loads:
-            if nl.case == case and any(abs(v) > 0 for v in nl.values):
-                A("  load %d %s" % (nl.node, " ".join(_num(v) for v in nl.values)))
+            if nl.case == case:
+                ndf = node_ndf.get(nl.node, 6)
+                if any(abs(v) > 0 for v in nl.values[:ndf]):
+                    A("  load %d %s" % (nl.node, " ".join(_num(v) for v in nl.values[:ndf])))
         for el in project.elem_loads:
             if el.case != case:
                 continue
@@ -2057,7 +2283,14 @@ def export_tcl(project: Project) -> str:
                 mat = project.material_of(e)
                 sec = _ensure_section(project.section_of(e))
                 w_unit = mat.rho * G_ACC * 1e-3 * sw
-                if e.kind == "truss":
+                if e.kind in SOLID_KINDS:
+                    f = -w_unit * project.element_volume(e) / max(len(e.nodes), 1)
+                    for t in e.nodes:
+                        if node_ndf.get(t, 6) == 3:
+                            A(f"  load {t} 0 0 {_num(f)}")
+                        else:
+                            A(f"  load {t} 0 0 {_num(f)} 0 0 0")
+                elif e.kind == "truss":
                     f = -w_unit * sec.A * project.element_length(e) / 2.0
                     for t in e.nodes[:2]:
                         A(f"  load {t} 0 0 {_num(f)} 0 0 0")
@@ -2079,7 +2312,7 @@ def export_tcl(project: Project) -> str:
         A("# e.g. pattern Plain 100 1 -fact 1.2 { ... }")
     A("")
     A("# ---------------- analysis ------------------")
-    A("constraints Plain")
+    A("constraints Transformation" if (project.constraints or solid_shadow) else "constraints Plain")
     A("numberer RCM")
     A("system BandGen")
     A("algorithm Linear")

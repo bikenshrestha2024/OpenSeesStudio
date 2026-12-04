@@ -58,6 +58,29 @@ class StructureWizard(BaseDialog):
             if kind == "truss3d":
                 form.addRow("Truss width", self.width)
             form.addRow("Section", self.section)
+        elif kind == "solid_block":
+            self.solid_kind = QComboBox()
+            self.solid_kind.addItem("3D Brick (stdBrick, 8 nodes)", "brick")
+            self.solid_kind.addItem("3D Brick (bbarBrick, 8 nodes)", "bbar_brick")
+            self.solid_kind.addItem("3D Brick (SSPbrick, 8 nodes)", "ssp_brick")
+            self.solid_kind.addItem("3D Tetrahedron (FourNodeTetrahedron, 4 nodes)", "tet")
+            self.lx = self._length(4000.0, "Block length X")
+            self.ly = self._length(2000.0, "Block width Y")
+            self.lz = self._length(2000.0, "Block height Z")
+            self.nx = int_spin(4, 1, 30)
+            self.ny = int_spin(2, 1, 30)
+            self.nz = int_spin(2, 1, 30)
+            self.base_support = QComboBox()
+            self.base_support.addItem("Fixed base (Z = 0)", "fixed")
+            self.base_support.addItem("No supports", "none")
+            form.addRow("Element type", self.solid_kind)
+            form.addRow("Length X", self.lx)
+            form.addRow("Width Y", self.ly)
+            form.addRow("Height Z", self.lz)
+            form.addRow("Divisions X", self.nx)
+            form.addRow("Divisions Y", self.ny)
+            form.addRow("Divisions Z", self.nz)
+            form.addRow("Base boundary", self.base_support)
         else:
             self.spans = int_spin(3, 1, 20)
             self.span_length = self._length(30000.0, "Span length")
@@ -123,6 +146,17 @@ class StructureWizard(BaseDialog):
                 "width": (UNITS.length_base(self.width.value())
                           if self.kind == "truss3d" else 0.0),
                 "sec": int(self.section.currentData() or 0),
+            })
+        elif self.kind == "solid_block":
+            spec.update({
+                "solid_kind": str(self.solid_kind.currentData() or "brick"),
+                "lx": UNITS.length_base(self.lx.value()),
+                "ly": UNITS.length_base(self.ly.value()),
+                "lz": UNITS.length_base(self.lz.value()),
+                "nx": self.nx.value(),
+                "ny": self.ny.value(),
+                "nz": self.nz.value(),
+                "base_support": str(self.base_support.currentData() or "fixed"),
             })
         else:
             spec.update({
