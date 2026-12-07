@@ -6,8 +6,8 @@
 
 **Modern 3D graphical modeler, structural analysis GUI, and AI-ready MCP server for OpenSees**
 
-[![Latest Alpha](https://img.shields.io/github/v/release/sumonrh/OpenSeesStudio?include_prereleases&label=release&color=0f6fb8&sort=semver)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
+[![Latest Alpha](https://img.shields.io/github/v/release/sumonrh/OpenSeesStudio?include_prereleases&label=release&color=0f6fb8&sort=semver)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.27-alpha)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.27-alpha)
 [![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt%206)-41cd52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![MCP](https://img.shields.io/badge/MCP-101%20Tools-7c5cbf)](#mcp-server-ai-agents)
@@ -25,8 +25,8 @@
 > **Research & educational use only (Early Alpha).** OpenSees Studio is under active development and results are **not fully verified**. Do not use it for commercial engineering work, structural design decisions, or any application involving public safety. Independently verify all outputs before use. See [`DISCLAIMER.md`](DISCLAIMER.md).
 
 > [!NOTE]
-> **Latest release: `v1.0.26-alpha`** — Adds 3D solid continuum elements (`stdBrick`, `bbarBrick`, `SSPbrick`, `FourNodeTetrahedron`) with a Solid Block wizard and Solid Stresses results table; dedicated **Draw Truss**, **Draw Shell**, and **Draw Solid** tools in the **Node/Element** tab; parametric **Hollow Dodecagon (12-sided, across-flats)** sections; a **CSA S6-19 Steel Member Design Check** module with highway sign-pole load combination generation, viewport color-coded D/C ratio visualization, design check table, and per-element HTML calculation reports; and 5 new MCP server tools (101 total).
-> [**Download `OpenSeesStudio-1.0.26-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
+> **Latest release: `v1.0.27-alpha`** — Upgrades the **CSA S6-19 Section 10 Steel Member Design Check** engine with full Table 10.3 Class 1–4 classification (fixing Class 2 hollow dodecagon plastic moment capacity), lateral-torsional buckling (Cl. 10.10.2 / 10.10.3 / 10.10.2.4 cantilevers, exact $\omega_2$, `Cw`), all-class combined axial + bending + LTB interactions (Cl. 10.9.4.1, Cl. 10.9.4.4, Cl. 10.8.3), web/tube shear buckling (Cl. 10.10.5.1), and member-role slenderness checks for beams, columns, and braces across W/I, HSS, Pipe, and dodecagon sections.
+> [**Download `OpenSeesStudio-1.0.27-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.27-alpha)
 
 ---
 
@@ -63,9 +63,9 @@
 
 ## Install on Windows
 
-[**Download the latest alpha installer (`v1.0.26-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.26-alpha)
+[**Download the latest alpha installer (`v1.0.27-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.27-alpha)
 
-1. Open the release link above and download **`OpenSeesStudio-1.0.26-alpha-Setup.exe`** under **Assets** (not the source archives).
+1. Open the release link above and download **`OpenSeesStudio-1.0.27-alpha-Setup.exe`** under **Assets** (not the source archives).
 2. Run the downloaded installer from your **Downloads** folder.
 3. If Windows SmartScreen displays *"Windows protected your PC"*, click **More info → Run anyway** (alpha builds are not yet code-signed).
 4. Follow the installer wizard and launch **OpenSees Studio** from the Start menu or desktop shortcut.
@@ -252,7 +252,7 @@ py -3.12 -m venv .venv
 <summary>Code signing & Project layout</summary>
 
 ### Optional Code Signing
-Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.26-alpha-Setup.exe`.
+Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.27-alpha-Setup.exe`.
 
 ### Project Layout
 ```text

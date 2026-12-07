@@ -424,7 +424,7 @@ async def main():
                   f"(added={r['added']})")
             r = await call("run_steel_design_s6_19", {"fy_mpa": 300.0})
             check("run_steel_design_s6_19",
-                  r["checked_elements"] == 2 and r["max_dc"] > 0.4,
+                  r["checked_elements"] == 2 and 0.25 < r["max_dc"] < 0.45,
                   f"(max_dc={r['max_dc']:.3f})")
             r = await call("get_steel_design_results")
             check("get_steel_design_results table", len(r["rows"]) == 2)
@@ -432,7 +432,8 @@ async def main():
                            {"element_tag": 1, "include_html": True})
             check("get_steel_design_results report",
                   "CSA S6-19" in r.get("html_report", "")
-                  and abs(r["L_bay_mm"] - 4000.0) < 1e-6)
+                  and abs(r["L_bay_mm"] - 4000.0) < 1e-6
+                  and r["section"]["section_class"] == "Class 2")
 
             print()
             if FAILS:

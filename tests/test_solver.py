@@ -1163,6 +1163,169 @@ html_rep = sdesign_mod.format_element_report_html(res_pole.elements[1], cfg_pole
 check("HTML report contains CSA S6-19 & Elem 1",
       1 if ("Element 1" in html_rep and "CSA S6-19" in html_rep) else 0, 1, 0)
 
+# --------------------------------------------------------------------------- #
+# CSA S6-19 Section 10 Comprehensive Verification (Dodecagon, W/I, HSS, Braces)
+# --------------------------------------------------------------------------- #
+print("== CSA S6-19 Section 10: Classification, LTB, Beams, Columns & Braces ==")
+
+# 1. HollowDodecagon Class 2 vs Class 3 vs Class 4
+sec_dod2 = Section(1, "Dodec400x9.5", "HollowDodecagon", d=400.0, t=9.5)
+sec_dod2.compute()
+sp_dod2 = sdesign_mod.extract_steel_section_props(sec_dod2, 300.0)
+check("Dodec 400x9.5 is Class 2", 1 if sp_dod2.section_class == "Class 2" else 0, 1, 0)
+check("Dodec 400x9.5 Zy > 1.3 * Sy", 1 if sp_dod2.Zy > 1.3 * sp_dod2.Sy else 0, 1, 0)
+mr_dod2 = sdesign_mod.compute_moment_resistances(sp_dod2, 300.0, 200000.0, 0.95, 4000.0, 1.0)
+check("Dodec 400x9.5 Mry uses Zy (427.5 kNm)", mr_dod2["Mry_ltb"], 0.95 * 300.0 * sp_dod2.Zy * 1e-6, 1e-5)
+
+# Class 3 dodecagon: 500/sqrt(300)=28.87 < b'/t <= 560/sqrt(300)=32.33 -> D=400, t=3.3 -> b'/t ~ 31.94
+sec_dod3 = Section(1, "Dodec400x3.3", "HollowDodecagon", d=400.0, t=3.3)
+sec_dod3.compute()
+sp_dod3 = sdesign_mod.extract_steel_section_props(sec_dod3, 300.0)
+check("Dodec 400x3.3 is Class 3", 1 if sp_dod3.section_class == "Class 3" else 0, 1, 0)
+mr_dod3 = sdesign_mod.compute_moment_resistances(sp_dod3, 300.0, 200000.0, 0.95, 4000.0, 1.0)
+check("Dodec 400x3.3 Mry uses Sy", mr_dod3["Mry_ltb"], 0.95 * 300.0 * sp_dod3.Sy * 1e-6, 1e-5)
+
+# Class 4 dodecagon: D=500, t=3.0 -> b'/t ~ 42.3 > 32.33
+sec_dod4 = Section(1, "Dodec500x3.0", "HollowDodecagon", d=500.0, t=3.0)
+sec_dod4.compute()
+sp_dod4 = sdesign_mod.extract_steel_section_props(sec_dod4, 300.0)
+check("Dodec 500x3.0 is Class 4", 1 if sp_dod4.section_class == "Class 4" else 0, 1, 0)
+check("Dodec 500x3.0 class4_supported False", 1 if not sp_dod4.class4_supported else 0, 1, 0)
+
+# 2. Simply supported 1-element W-beam with UDL: midspan M_max & LTB omega2
+from app.model import ElementLoad
+p_wbeam = default_project()
+p_wbeam.materials[1] = Material(1, "350W", "Elastic", 200.0, 0.3, 7.85e-9, fy=0.350)
+# Class 1 W-shape at Fy=350 MPa: (305/2)/20.5 = 7.44 <= 145/sqrt(350) = 7.75
+p_wbeam.sections[1] = Section(1, "W310x129", "I-Shape", b=305.0, h=318.0, tw=12.0, tf=20.5,
+                              catalog="CISC", designation="W310x129", family="W")
+p_wbeam.sections[1].compute()
+p_wbeam.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True, True, True, True, False, False])
+p_wbeam.nodes[2] = Node(2, 6000.0, 0.0, 0.0, [False, True, True, False, False, False])
+p_wbeam.elements[1] = Element(1, "beam", [1, 2], 1, 1, vecxz=[0.0, 0.0, 1.0])
+p_wbeam.cases["DL"] = LoadCase("DL", "Dead")
+# UDL wz = -0.040 kN/mm (-40 kN/m) -> M_mid = 40 * 6^2 / 8 = 180 kNm, V_end = 120 kN
+p_wbeam.elem_loads.append(ElementLoad(1, 1, "DL", "uniform", "Global Z", -0.040))
+
+cfg_wb_unbr = sdesign_mod.DesignConfig(combos=["DL"], fy_mpa=350.0, member_type="beam", ltb_bracing="auto_bay")
+res_wb_unbr = sdesign_mod.run_csa_s6_19_check(p_wbeam, cfg_wb_unbr)
+r_wb = res_wb_unbr.elements[1]
+check("W310x129 Class 1", 1 if r_wb.sec_props.section_class == "Class 1" else 0, 1, 0)
+check("W310x129 Role Beam", 1 if r_wb.member_role == "Beam" else 0, 1, 0)
+check("W310x129 midspan My ~ 180 kNm", abs(r_wb.governing.My_kNm), 180.0, 1e-3)
+check("W310x129 UDL omega2 ~ 1.136", r_wb.omega2, 1.136, 0.02)
+check("W310x129 LTB Mr < Braced Mr", 1 if r_wb.Mry_ltb_kNm < r_wb.Mry_braced_kNm else 0, 1, 0)
+
+cfg_wb_cont = sdesign_mod.DesignConfig(combos=["DL"], fy_mpa=350.0, member_type="beam", ltb_bracing="continuous")
+res_wb_cont = sdesign_mod.run_csa_s6_19_check(p_wbeam, cfg_wb_cont)
+r_wb_c = res_wb_cont.elements[1]
+check("W310x129 continuous Mr = phi*Zy*Fy", r_wb_c.Mry_ltb_kNm,
+      0.95 * 350.0 * r_wb_c.sec_props.Zy * 1e-6, 1e-5)
+check("W310x129 continuous DC < unbraced DC",
+      1 if r_wb_c.governing.max_dc < r_wb.governing.max_dc else 0, 1, 0)
+
+# 3. Class 3, Class 4 flange, and Class 4 unstiffened web I-Shape
+# Class 3 flange at Fy=350: 170/sqrt(350)=9.087 < (b/2)/tf <= 200/sqrt(350)=10.69
+sec_i3 = Section(1, "I-Class3", "I-Shape", b=200.0, h=300.0, tw=10.0, tf=10.0)
+sec_i3.compute()
+sp_i3 = sdesign_mod.extract_steel_section_props(sec_i3, 350.0)
+check("I-Class3 is Class 3", 1 if sp_i3.section_class == "Class 3" else 0, 1, 0)
+mr_i3 = sdesign_mod.compute_moment_resistances(sp_i3, 350.0, 200000.0, 0.95, 0.0, 1.0, ltb_bracing="continuous")
+check("I-Class3 braced Mr = phi*Sy*Fy", mr_i3["Mry_braced"], 0.95 * 350.0 * sp_i3.Sy * 1e-6, 1e-5)
+
+# Class 4 flange at Fy=350: (b/2)/tf = 150/10 = 15.0 > 10.69
+sec_i4f = Section(1, "I-Class4F", "I-Shape", b=300.0, h=300.0, tw=10.0, tf=10.0)
+sec_i4f.compute()
+sp_i4f = sdesign_mod.extract_steel_section_props(sec_i4f, 350.0)
+check("I-Class4F is Class 4", 1 if sp_i4f.section_class == "Class 4" else 0, 1, 0)
+check("I-Class4F Sey < Sy", 1 if sp_i4f.Sey < sp_i4f.Sy else 0, 1, 0)
+check("I-Class4F supported", 1 if sp_i4f.class4_supported else 0, 1, 0)
+
+# Class 4 unstiffened web (hw/tw = 120 <= 150, > 1900/sqrt(350)=101.56)
+sec_i4w = Section(1, "I-Class4W", "I-Shape", b=200.0, h=744.0, tw=6.0, tf=12.0)
+sec_i4w.compute()
+sp_i4w = sdesign_mod.extract_steel_section_props(sec_i4w, 350.0)
+check("I-Class4W is Class 4", 1 if sp_i4w.section_class == "Class 4" else 0, 1, 0)
+check("I-Class4W web_rg < 1.0", 1 if sp_i4w.web_rg < 1.0 else 0, 1, 0)
+check("I-Class4W supported", 1 if sp_i4w.class4_supported else 0, 1, 0)
+
+# Shear buckling in slender web (hw/tw = 120 > 621*sqrt(5.34/350) = 76.7)
+_, vrz_i4w = sdesign_mod.compute_shear_resistances(sp_i4w, 350.0, 0.95, 5000.0)
+vrz_yield = 0.95 * sp_i4w.Avz * 0.577 * 0.350
+check("I-Class4W elastic shear buckling < yield shear", 1 if vrz_i4w < vrz_yield else 0, 1, 0)
+
+# 4. Class 1/2 I-Shape Column under Compression + Biaxial Bending (Cl. 10.9.4.4)
+p_col = default_project()
+p_col.materials[1] = Material(1, "350W", "Elastic", 200.0, 0.3, 7.85e-9, fy=0.350)
+p_col.sections[1] = Section(1, "W310x129", "I-Shape", b=305.0, h=318.0, tw=12.0, tf=20.5,
+                            catalog="CISC", designation="W310x129", family="W")
+p_col.sections[1].compute()
+p_col.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_col.nodes[2] = Node(2, 0.0, 0.0, 4000.0, [True, True, False, False, False, False])
+p_col.elements[1] = Element(1, "beam", [1, 2], 1, 1, vecxz=[1.0, 0.0, 0.0])
+p_col.cases["ULS"] = LoadCase("ULS", "Dead")
+p_col.nodal_loads.append(NodalLoad(1, 2, "ULS", [20.0, 10.0, -1200.0, 0.0, 0.0, 0.0]))
+cfg_col = sdesign_mod.DesignConfig(combos=["ULS"], fy_mpa=350.0, omega1_mode="auto")
+res_col = sdesign_mod.run_csa_s6_19_check(p_col, cfg_col)
+r_col = res_col.elements[1]
+check("W310x97 Col uses Cl. 10.9.4.4", 1 if "10.9.4.4" in r_col.governing.governing_clause else 0, 1, 0)
+check("W310x97 Col LTB check active (dc_ltb > 0)", 1 if r_col.governing.dc_ltb > 0.0 else 0, 1, 0)
+
+# Verify omega1 sign convention: single curvature -> 1.0, double curvature -> 0.4
+check("omega1 single curvature = 1.0",
+      sdesign_mod._omega1_from_moments(100.0, 100.0, 1.0, "auto"), 1.0, 1e-9)
+check("omega1 double curvature = 0.4",
+      sdesign_mod._omega1_from_moments(100.0, -100.0, 1.0, "auto"), 0.4, 1e-9)
+
+# 5. Box (HSS Rect) & Pipe (HSS Rnd): Class H n=2.24 vs Class C n=1.34, LTB exempt, Pipe Class 1-4
+sec_hs = Section(1, "HS203x203x9.5", "Box", b=203.2, h=203.2, t=9.53,
+                 catalog="CISC", designation="HS203x203x9.5", family="HSS Sq")
+sec_hs.compute()
+sp_hs = sdesign_mod.extract_steel_section_props(sec_hs, 350.0)
+check("HS203x203x9.5 is Class 1", 1 if sp_hs.section_class == "Class 1" else 0, 1, 0)
+cr_h = sdesign_mod.compute_compression_resistances(sp_hs, 350.0, 200000.0, 0.90, 2.24, 1.0, 1.0, 4000.0)["Cr"]
+cr_c = sdesign_mod.compute_compression_resistances(sp_hs, 350.0, 200000.0, 0.90, 1.34, 1.0, 1.0, 4000.0)["Cr"]
+check("Class H (n=2.24) Cr > Class C (n=1.34) Cr", 1 if cr_h > cr_c else 0, 1, 0)
+
+# Pipe flexural Class 2 (D/t = 40 <= 18000/350 = 51.4) vs axial Class 3 (40 <= 23000/350 = 65.7)
+sec_p2 = Section(1, "Pipe200x5", "Pipe", d=200.0, t=5.0)
+sec_p2.compute()
+sp_p2 = sdesign_mod.extract_steel_section_props(sec_p2, 350.0)
+check("Pipe D/t=40 at 350MPa is Class 2 flexure", 1 if sp_p2.section_class == "Class 2" else 0, 1, 0)
+check("Pipe D/t=40 at 350MPa is Class 3 axial", 1 if sp_p2.class_axial_num == 3 else 0, 1, 0)
+
+# Pipe slender in axial compression (D/t = 80 > 23000/350 = 65.7, <= 66000/350 = 188.6)
+sec_p3 = Section(1, "Pipe400x5", "Pipe", d=400.0, t=5.0)
+sec_p3.compute()
+sp_p3 = sdesign_mod.extract_steel_section_props(sec_p3, 350.0)
+check("Pipe D/t=80 at 350MPa is Class 3 flexure", 1 if sp_p3.section_class == "Class 3" else 0, 1, 0)
+check("Pipe D/t=80 at 350MPa is Class 4 axial", 1 if sp_p3.class_axial_num == 4 else 0, 1, 0)
+
+# 6. Tension + Bending (Cl. 10.8.3) with net-compression LTB & Brace slenderness
+det_tb = sdesign_mod.evaluate_end_forces(
+    "I", "TB", (10.0, 0.0, 0.0, 0.0, 200.0, 0.0), (0.0,) * 6,
+    Tr_kN=3000.0, Cr_kN=2000.0, Cey_kN=8000.0, Cez_kN=4000.0,
+    Mry_kNm=250.0, Mrz_kNm=100.0, Vry_kN=500.0, Vrz_kN=500.0,
+    is_tubular_shear=False, sec_props=r_wb.sec_props,
+    Mry_braced_kNm=450.0, Mry_ltb_kNm=250.0, Mrz_braced_kNm=150.0, Mrz_ltb_kNm=150.0,
+    combo_class_y=1, combo_class_z=1,
+)
+check("Tension + Bending LTB governs over cross-section",
+      1 if "LTB" in det_tb.governing_clause else 0, 1, 0)
+
+# Truss brace slenderness > 160 in compression -> FAIL (Slenderness)
+p_br = default_project()
+p_br.materials[1] = Material(1, "350W", "Elastic", 200.0, 0.3, 7.85e-9, fy=0.350)
+p_br.sections[1] = Section(1, "HS102x102x6.4", "Box", b=101.6, h=101.6, t=6.35)
+p_br.sections[1].compute()
+p_br.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_br.nodes[2] = Node(2, 6500.0, 0.0, 0.0, [False, True, True, True, True, True])
+p_br.elements[1] = Element(1, "truss", [1, 2], 1, 1)
+p_br.cases["C"] = LoadCase("C", "Dead")
+p_br.nodal_loads.append(NodalLoad(1, 2, "C", [-50.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+res_br = sdesign_mod.run_csa_s6_19_check(p_br, sdesign_mod.DesignConfig(combos=["C"], fy_mpa=350.0))
+check("Brace slenderness > 160 fails", 1 if res_br.elements[1].status == "FAIL (Slenderness)" else 0, 1, 0)
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

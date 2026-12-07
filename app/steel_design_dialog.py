@@ -101,9 +101,10 @@ class SteelDesignDialog(BaseDialog):
     elementHighlighted = Signal(int)
 
     COLUMNS = [
-        "Elem", "Section", "Shape", "End", "Governing Combo",
+        "Elem", "Section", "Shape", "Class", "End", "Governing Combo",
         "L_bay (mm)", "KL/r", "N (kN)", "My (kN·m)", "Mz (kN·m)",
-        "V (kN)", "Axial D/C", "Bend D/C", "Shear D/C", "Max D/C", "Status",
+        "V (kN)", "Axial D/C", "Bend D/C", "Shear D/C", "Max D/C",
+        "Clause", "Status",
     ]
 
     def __init__(self, project: Project,
@@ -232,10 +233,37 @@ class SteelDesignDialog(BaseDialog):
         self.n_combo = QComboBox()
         self.n_combo.addItem("1.34 (CSA S6-19 / Class C)", 1.34)
         self.n_combo.addItem("2.24 (Class H / Stress-relieved)", 2.24)
+        self.n_combo.addItem("Auto (2.24 Class H / 1.34 other)", 0.0)
+        self.n_combo.addItem("0.98 (Heavy Groups 4 & 5)", 0.98)
+
+        self.member_type_combo = QComboBox()
+        self.member_type_combo.addItem("Auto (Beam / Column / Brace)", "auto")
+        self.member_type_combo.addItem("Column (Compression + Bending)", "column")
+        self.member_type_combo.addItem("Beam (Flexural + LTB)", "beam")
+        self.member_type_combo.addItem("Brace (Axial / Truss)", "brace")
+
+        self.frame_type_combo = QComboBox()
+        self.frame_type_combo.addItem("Braced frame", "braced")
+        self.frame_type_combo.addItem("Unbraced frame (1st-order)", "unbraced_first_order")
+        self.frame_type_combo.addItem("Unbraced frame (2nd-order P-Δ)", "unbraced_second_order")
 
         self.omega1_combo = QComboBox()
         self.omega1_combo.addItem("1.00 (Conservative / Uniform)", "fixed")
         self.omega1_combo.addItem("Auto from end moments (0.6 - 0.4κ)", "auto")
+
+        self.omega2_combo = QComboBox()
+        self.omega2_combo.addItem("Auto from moment diagram", "auto")
+        self.omega2_combo.addItem("1.00 (Uniform moment)", "fixed")
+
+        self.ltb_bracing_combo = QComboBox()
+        self.ltb_bracing_combo.addItem("Auto bay (Lu = L_bay)", "auto_bay")
+        self.ltb_bracing_combo.addItem("Continuous lateral support (no LTB)", "continuous")
+        self.ltb_bracing_combo.addItem("Fixed Lu override", "override")
+        self.lu_override_spin = spin(3000.0, 10.0, 100000.0, 1, 200.0, " mm")
+        self.lu_override_spin.setEnabled(False)
+        self.ltb_bracing_combo.currentIndexChanged.connect(
+            lambda: self.lu_override_spin.setEnabled(
+                self.ltb_bracing_combo.currentData() == "override"))
 
         self.length_mode_combo = QComboBox()
         self.length_mode_combo.addItem("Auto collinear bays (recommended)", "auto_bay")
@@ -275,8 +303,13 @@ class SteelDesignDialog(BaseDialog):
         form.addRow("", self.use_mat_e_chk)
         form.addRow("φs (tension / bending / shear)", self.phis_spin)
         form.addRow("φc (compression)", self.phic_spin)
+        form.addRow("Member type", self.member_type_combo)
+        form.addRow("Frame type", self.frame_type_combo)
         form.addRow("Buckling parameter n", self.n_combo)
         form.addRow("Moment factor ω1", self.omega1_combo)
+        form.addRow("LTB bracing (Lu)", self.ltb_bracing_combo)
+        form.addRow("Fixed Lu override", self.lu_override_spin)
+        form.addRow("LTB moment factor ω2", self.omega2_combo)
         form.addRow("Unbraced length L", self.length_mode_combo)
         form.addRow("Fixed L override", self.l_override_spin)
         form.addRow("Effective length factor K", self.k_mode_combo)
@@ -507,6 +540,7 @@ class SteelDesignDialog(BaseDialog):
         if not combos:
             combos = list(self.project.cases.keys())[:1]
         k_fixed = self.k_mode_combo.currentData() == "fixed"
+        n_data = float(self.n_combo.currentData() or 0.0)
         return DesignConfig(
             combos=combos,
             elements=(self.selected_elements if self.selected_only_chk.isChecked() else None),
@@ -517,7 +551,8 @@ class SteelDesignDialog(BaseDialog):
             use_material_e=self.use_mat_e_chk.isChecked(),
             phi_s=self.phis_spin.value(),
             phi_c=self.phic_spin.value(),
-            n_buckling=float(self.n_combo.currentData() or 1.34),
+            n_buckling=n_data if n_data > 0.0 else 1.34,
+            auto_n_buckling=(n_data <= 0.0),
             omega1_mode=str(self.omega1_combo.currentData() or "fixed"),
             omega1_value=1.0,
             length_mode=str(self.length_mode_combo.currentData() or "auto_bay"),
@@ -526,6 +561,11 @@ class SteelDesignDialog(BaseDialog):
             kz_override=self.kz_spin.value() if k_fixed else None,
             slenderness_limit=float(self.slender_combo.currentData() or 120.0),
             infer_user_as_dodecagon=self.infer_dodec_chk.isChecked(),
+            member_type=str(self.member_type_combo.currentData() or "auto"),
+            frame_type=str(self.frame_type_combo.currentData() or "braced"),
+            ltb_bracing=str(self.ltb_bracing_combo.currentData() or "auto_bay"),
+            Lu_override_mm=self.lu_override_spin.value(),
+            omega2_mode=str(self.omega2_combo.currentData() or "auto"),
         )
 
     def _run_check(self) -> None:
@@ -563,10 +603,12 @@ class SteelDesignDialog(BaseDialog):
         for row, r in enumerate(items):
             g = r.governing
             c_dc = dc_color(g.max_dc)
+            cls_txt = r.effective_class or r.sec_props.section_class
             cells = [
                 _NumItem(str(r.elem_tag), float(r.elem_tag)),
                 QTableWidgetItem(r.section_name),
                 QTableWidgetItem(r.sec_props.shape),
+                QTableWidgetItem(cls_txt),
                 QTableWidgetItem(g.end),
                 QTableWidgetItem(g.combo),
                 _NumItem(f"{r.L_bay_mm:.0f}", r.L_bay_mm),
@@ -579,16 +621,17 @@ class SteelDesignDialog(BaseDialog):
                 _NumItem(f"{g.bending_dc:.3f}", g.bending_dc),
                 _NumItem(f"{g.shear_dc:.3f}", g.shear_dc),
                 _NumItem(f"{g.max_dc:.3f}", g.max_dc),
+                QTableWidgetItem(g.governing_clause or g.mode),
                 QTableWidgetItem(r.status),
             ]
             cells[0].setData(Qt.UserRole + 1, r.elem_tag)
-            cells[14].setForeground(QBrush(c_dc))
-            fnt = cells[14].font()
+            cells[15].setForeground(QBrush(c_dc))
+            fnt = cells[15].font()
             fnt.setBold(True)
-            cells[14].setFont(fnt)
-            cells[15].setForeground(
-                QBrush(QColor("#16a34a") if r.status == "PASS" else QColor("#dc2626")))
             cells[15].setFont(fnt)
+            cells[17].setForeground(
+                QBrush(QColor("#16a34a") if r.status == "PASS" else QColor("#dc2626")))
+            cells[17].setFont(fnt)
             for col, cell in enumerate(cells):
                 self.table.setItem(row, col, cell)
 
@@ -611,8 +654,8 @@ class SteelDesignDialog(BaseDialog):
         for row in range(self.table.rowCount()):
             tag_txt = (self.table.item(row, 0).text() if self.table.item(row, 0) else "")
             sec_txt = (self.table.item(row, 1).text() if self.table.item(row, 1) else "")
-            cmb_txt = (self.table.item(row, 4).text() if self.table.item(row, 4) else "")
-            st_txt = (self.table.item(row, 15).text() if self.table.item(row, 15) else "")
+            cmb_txt = (self.table.item(row, 5).text() if self.table.item(row, 5) else "")
+            st_txt = (self.table.item(row, 17).text() if self.table.item(row, 17) else "")
             hide = False
             if mode == "fail" and st_txt == "PASS":
                 hide = True
@@ -660,9 +703,10 @@ class SteelDesignDialog(BaseDialog):
                             key=lambda x: -x.governing.max_dc):
                 g = r.governing
                 w.writerow([
-                    r.elem_tag, r.section_name, r.sec_props.shape, g.end, g.combo,
+                    r.elem_tag, r.section_name, r.sec_props.shape,
+                    r.effective_class or r.sec_props.section_class, g.end, g.combo,
                     f"{r.L_bay_mm:.1f}", f"{r.KL_r_max:.2f}", f"{g.N_kN:.3f}",
                     f"{g.My_kNm:.3f}", f"{g.Mz_kNm:.3f}", f"{g.V_res_kN:.3f}",
                     f"{g.axial_dc:.4f}", f"{g.bending_dc:.4f}", f"{g.shear_dc:.4f}",
-                    f"{g.max_dc:.4f}", r.status,
+                    f"{g.max_dc:.4f}", g.governing_clause or g.mode, r.status,
                 ])
