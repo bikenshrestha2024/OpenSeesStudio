@@ -9,6 +9,7 @@ hidden = [
     "openseespy",
     "openseespywin",
     "openseespywin.opensees",
+    "app.meshing",
     "app.steel_design",
     "app.tcl",
 ]

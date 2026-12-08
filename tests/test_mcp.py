@@ -64,6 +64,7 @@ async def main():
                              "add_lane", "add_lane_from_elements",
                              "list_lanes", "update_lane", "delete_lane",
                              "gui_show_diagram", "generate_solid_block",
+                             "mesh_shell", "mesh_solid", "intersect_elements",
                              "generate_s6_19_combos", "run_steel_design_s6_19",
                              "get_steel_design_results", "gui_show_design_ratios"):
                 check(f"tool {required}", required in names)
@@ -434,6 +435,55 @@ async def main():
                   "CSA S6-19" in r.get("html_report", "")
                   and abs(r["L_bay_mm"] - 4000.0) < 1e-6
                   and r["section"]["section_class"] == "Class 2")
+
+            print("== shell meshing, solid meshing & line intersection via MCP ==")
+            await call("project_new", {"title": "MCP Meshing"})
+            r = await call("mesh_shell",
+                           {"method": "block2d", "shell_type": "ShellDKGQ",
+                            "plane": "xy", "width": 2000.0, "height": 2000.0,
+                            "nx": 2, "ny": 2, "thickness": 200.0})
+            check("mesh_shell block2d ShellDKGQ",
+                  r["ok"] is True and len(r["created_elements"]) == 4)
+            r = await call("mesh_shell",
+                           {"method": "mesh_tri", "shell_type": "ShellDKGT",
+                            "plane": "xz", "origin": [0, 3000, 0],
+                            "width": 2000.0, "height": 2000.0,
+                            "mesh_size": 1000.0, "thickness": 200.0})
+            check("mesh_shell mesh_tri ShellDKGT",
+                  r["ok"] is True and len(r["created_elements"]) >= 8)
+
+            await call("project_new", {"title": "MCP Solid Mesh"})
+            r = await call("mesh_solid",
+                           {"method": "block3d", "solid_kind": "bbar_brick",
+                            "lx": 2000.0, "ly": 1000.0, "lz": 1000.0,
+                            "nx": 2, "ny": 1, "nz": 1})
+            check("mesh_solid block3d bbar_brick",
+                  r["ok"] is True and len(r["created_elements"]) == 2)
+            r = await call("mesh_solid",
+                           {"tags": [r["created_elements"][0]],
+                            "method": "tet_freudenthal6",
+                            "nx": 1, "ny": 1, "nz": 1})
+            check("mesh_solid selected brick -> 6 tets",
+                  r["ok"] is True and len(r["created_elements"]) == 6)
+
+            await call("project_new", {"title": "MCP Intersect"})
+            rn = await call("add_nodes",
+                            {"points": [[0, 0, 0], [2000, 2000, 0],
+                                        [0, 2000, 0], [2000, 0, 0],
+                                        [1000, 0, 0]]})
+            n1, n2, n3, n4, n5 = rn["nodes"]
+            re1 = await call("add_elements", {"kind": "beam", "node_tags": [n1, n2]})
+            re2 = await call("add_elements", {"kind": "beam", "node_tags": [n3, n4]})
+            ri = await call("intersect_elements",
+                            {"tags": [re1["elements"][0], re2["elements"][0]]})
+            check("intersect_elements crossing beams",
+                  ri["ok"] is True and len(ri["created_nodes"]) == 1
+                  and len(ri["created_elements"]) == 4)
+            re_split = await call("add_elements",
+                                  {"kind": "beam", "node_tags": [n1, n4],
+                                   "intersect_nodes": True})
+            check("add_elements intersect_nodes splits at intermediate node",
+                  len(re_split["elements"]) == 2)
 
             print()
             if FAILS:

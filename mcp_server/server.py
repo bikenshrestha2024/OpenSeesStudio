@@ -50,13 +50,14 @@ if str(ROOT) not in sys.path:
 from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 
 from app import (groundmotion, hinge_catalog, live_load as live_load_engine,
-                 moment_curvature as moment_curvature_engine, opsgen, tcl,
-                 wizards)
+                 meshing, moment_curvature as moment_curvature_engine, opsgen,
+                 tcl, wizards)
 from app import section_property, steel_design
 from app.model import (BRICK_KINDS, BoundaryConstraint, Element, ElementLoad,  # noqa: E402
                        GroundMotionRecord, HingeDefinition, Lane, LoadCase,
                        LoadCombination, Material, NodalLoad, Node, Project,
-                       ResponseSpectrumCase, SOLID_KINDS, Section,
+                       ResponseSpectrumCase, SHELL_QUAD_TYPES, SHELL_TRI_TYPES,
+                       SHELL_TYPES, SOLID_KINDS, Section,
                        SpringSupport, TET_KINDS, TimeHistoryCase,
                        default_project, flip_solid_nodes)
 from mcp_server.gui import GuiClient  # noqa: E402
@@ -166,11 +167,14 @@ def _node_json(n: Node) -> dict:
 
 
 def _element_json(e: Element) -> dict:
-    return {"tag": e.tag, "kind": e.kind, "nodes": list(e.nodes),
-            "material": e.mat, "section": e.sec,
-            "vecxz": list(e.vecxz) if e.vecxz else None,
-            "thickness": e.thickness,
-            "length": _p().element_length(e)}
+    out = {"tag": e.tag, "kind": e.kind, "nodes": list(e.nodes),
+           "material": e.mat, "section": e.sec,
+           "vecxz": list(e.vecxz) if e.vecxz else None,
+           "thickness": e.thickness,
+           "length": _p().element_length(e)}
+    if e.kind == "shell":
+        out["shell_type"] = e.shell_type
+    return out
 
 
 def _summary() -> dict:
@@ -553,12 +557,18 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
                  section: int = 1, vecxz: Optional[List[float]] = None,
                  thickness: float = 100.0, behavior: str = "",
                  integration: str = "Lobatto",
-                 integration_points: int = 5) -> dict:
+                 integration_points: int = 5,
+                 shell_type: str = "ShellMITC4",
+                 intersect_nodes: bool = False) -> dict:
     """Create elements. kind = beam | truss | cable | shell | force_beam | disp_beam | brick | bbar_brick | ssp_brick | tet.
 
     For beam/truss/cable/force_beam/disp_beam, 3+ node tags create a chain
-    between consecutive nodes. For shell or tet, tags are taken in groups of
-    four. For brick/bbar_brick/ssp_brick, tags are taken in groups of eight.
+    between consecutive nodes; set intersect_nodes=True to automatically split
+    each drawn segment at any existing intermediate nodes lying along it.
+    For shell, shell_type = ShellMITC4 | ShellDKGQ | ShellNLDKGQ (4 nodes per
+    shell) or ShellDKGT | ShellNLDKGT (3 nodes per triangular shell).
+    For tet, tags are taken in groups of four. For brick/bbar_brick/ssp_brick,
+    tags are taken in groups of eight.
     vecxz is the beam local z axis; omit for automatic (global Z, or global X
     for vertical members). behavior is '', tension or compression for truss
     elements; cable elements are always tension-only corotTruss elements.
@@ -579,6 +589,8 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
                          "or Radau.")
     if not 2 <= int(integration_points) <= 40:
         raise ValueError("integration_points must be between 2 and 40.")
+    if kind == "shell" and shell_type not in SHELL_TYPES:
+        raise ValueError(f"shell_type must be one of {SHELL_TYPES}.")
     _require_nodes(node_tags)
     if material not in _p().materials:
         raise ValueError(f"Unknown material {material}. Available: {list(_p().materials)}")
@@ -592,9 +604,10 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
             raise ValueError("vecxz must be [x, y, z].")
 
     if kind == "shell":
-        if not node_tags or len(node_tags) % 4 != 0:
-            raise ValueError("Shell elements need node tags in groups of four.")
-        groups = [node_tags[i:i + 4] for i in range(0, len(node_tags), 4)]
+        need = 3 if shell_type in SHELL_TRI_TYPES else 4
+        if not node_tags or len(node_tags) % need != 0:
+            raise ValueError(f"{shell_type} shell elements need node tags in groups of {need}.")
+        groups = [node_tags[i:i + need] for i in range(0, len(node_tags), need)]
     elif kind in BRICK_KINDS:
         if not node_tags or len(node_tags) % 8 != 0:
             raise ValueError("Brick elements need node tags in groups of eight.")
@@ -606,7 +619,16 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
     else:
         if len(node_tags) < 2:
             raise ValueError("A beam or truss needs at least two nodes.")
-        groups = [[node_tags[i], node_tags[i + 1]] for i in range(len(node_tags) - 1)]
+        groups = []
+        for i in range(len(node_tags) - 1):
+            a, b = int(node_tags[i]), int(node_tags[i + 1])
+            if intersect_nodes:
+                mid = meshing.intermediate_nodes_on_segment(_p(), a, b)
+                chain = [a] + mid + [b]
+                for u, v in zip(chain, chain[1:]):
+                    groups.append([u, v])
+            else:
+                groups.append([a, b])
 
     created = []
     for group in groups:
@@ -620,7 +642,8 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
         _p().elements[tag] = Element(tag, kind, group, material, sec_tag, vx,
                                      thickness, behavior=behavior,
                                      integration=integration,
-                                     integration_points=int(integration_points))
+                                     integration_points=int(integration_points),
+                                     shell_type=shell_type if kind == "shell" else "ShellMITC4")
         created.append(tag)
     _changed(f"add {len(created)} element(s)")
     return {"ok": True, "elements": created, "kind": kind}
@@ -806,6 +829,187 @@ def subdivide_elements(tags: List[int], parts: int = 2) -> dict:
     _changed(f"subdivide {len(tags)} element(s)")
     return {"ok": True, "created_nodes": created_nodes,
             "created_elements": created_elements}
+
+
+@server.tool()
+@_locked
+def intersect_elements(tags: List[int]) -> dict:
+    """Find 3D intersections among line elements (beam, truss, cable, force_beam, disp_beam).
+
+    Creates nodes at each intersection point and splits the intersected elements
+    into connected sub-segments while preserving properties, loads, groups, and hinges.
+    """
+    _require_elements(tags)
+    if len(tags) < 2:
+        raise ValueError("Provide at least two line element tags to intersect.")
+    created_nodes, split_elements, created_elements = meshing.intersect_line_elements(
+        _p(), [int(t) for t in tags])
+    if split_elements or created_nodes:
+        _changed(f"intersect {len(split_elements)} element(s)")
+    return {
+        "ok": True,
+        "created_nodes": created_nodes,
+        "split_elements": split_elements,
+        "created_elements": created_elements,
+    }
+
+
+@server.tool()
+@_locked
+def mesh_shell(tags: Optional[List[int]] = None,
+               corners: Optional[List[List[float]]] = None,
+               plane: str = "xy",
+               origin: Optional[List[float]] = None,
+               width: float = 4000.0,
+               height: float = 3000.0,
+               method: str = "block2d",
+               shell_type: str = "ShellMITC4",
+               nx: int = 4, ny: int = 4,
+               mesh_size: float = 500.0,
+               material: int = 1,
+               thickness: float = 200.0) -> dict:
+    """Mesh existing shell elements or generate a new meshed shell patch using OpenSees.
+
+    Methods:
+      - 'block2d': OpenSees block2D structured quad mesh (nx x ny) -> ShellMITC4 | ShellDKGQ | ShellNLDKGQ
+      - 'mesh_quad': OpenSees mesh('quad') mapped quad mesh (mesh_size) -> ShellMITC4 | ShellDKGQ | ShellNLDKGQ
+      - 'mesh_tri': OpenSees mesh('tri') Delaunay triangular mesh (mesh_size) -> ShellDKGT | ShellNLDKGT
+      - 'structured_tri': structured nx x ny diagonal-split triangular mesh -> ShellDKGT | ShellNLDKGT
+
+    Pass ``tags`` to refine existing shell element(s) in place, or omit ``tags``
+    to generate a new patch from ``corners`` ([[x,y,z], ...]) or ``plane`` +
+    ``origin`` + ``width`` + ``height`` (mm).
+    """
+    if method not in ("block2d", "mesh_quad", "mesh_tri", "structured_tri"):
+        raise ValueError("method must be block2d, mesh_quad, mesh_tri, or structured_tri.")
+    if method in ("mesh_tri", "structured_tri"):
+        if shell_type not in SHELL_TRI_TYPES:
+            shell_type = "ShellDKGT"
+    else:
+        if shell_type not in SHELL_QUAD_TYPES:
+            shell_type = "ShellMITC4"
+
+    p = _p()
+    if tags:
+        _require_elements(tags)
+        new_nodes, replaced, new_elems = meshing.mesh_selected_shells(
+            p, [int(t) for t in tags], method=method, nx=int(nx), ny=int(ny),
+            mesh_size=float(mesh_size), shell_type=shell_type)
+        _changed(f"mesh {len(replaced)} shell(s) into {len(new_elems)}")
+        return {
+            "ok": True,
+            "method": method,
+            "shell_type": shell_type,
+            "created_nodes": new_nodes,
+            "replaced_elements": replaced,
+            "created_elements": new_elems,
+        }
+
+    if material not in p.materials:
+        raise ValueError(f"Unknown material {material}. Available: {list(p.materials)}")
+    if corners is not None:
+        pts = [_point(pt, "corner") for pt in corners]
+    else:
+        ox, oy, oz = _point(origin, "origin") if origin is not None else (0.0, 0.0, 0.0)
+        lu, lv = float(width), float(height)
+        pl = plane.lower()
+        if pl == "xy":
+            pts = [(ox, oy, oz), (ox + lu, oy, oz), (ox + lu, oy + lv, oz), (ox, oy + lv, oz)]
+        elif pl == "xz":
+            pts = [(ox, oy, oz), (ox + lu, oy, oz), (ox + lu, oy, oz + lv), (ox, oy, oz + lv)]
+        elif pl == "yz":
+            pts = [(ox, oy, oz), (ox, oy + lu, oz), (ox, oy + lu, oz + lv), (ox, oy, oz + lv)]
+        else:
+            raise ValueError("plane must be xy, xz, or yz.")
+    sec = next(iter(p.sections), 1)
+    new_nodes, new_elems = meshing.generate_shell_mesh(
+        p, pts, method=method, nx=int(nx), ny=int(ny),
+        mesh_size=float(mesh_size), mat=int(material),
+        thickness=float(thickness), shell_type=shell_type, sec=sec)
+    _changed(f"mesh shell ({method}): {len(new_elems)} element(s)")
+    return {
+        "ok": True,
+        "method": method,
+        "shell_type": shell_type,
+        "created_nodes": new_nodes,
+        "replaced_elements": [],
+        "created_elements": new_elems,
+    }
+
+
+@server.tool()
+@_locked
+def mesh_solid(tags: Optional[List[int]] = None,
+               corners: Optional[List[List[float]]] = None,
+               origin: Optional[List[float]] = None,
+               lx: float = 4000.0, ly: float = 2000.0, lz: float = 2000.0,
+               method: str = "block3d",
+               solid_kind: str = "brick",
+               nx: int = 2, ny: int = 2, nz: int = 2,
+               tet_levels: int = 1,
+               material: int = 1) -> dict:
+    """Mesh existing solid elements or generate a new 3D solid mesh using OpenSees.
+
+    Methods:
+      - 'block3d': OpenSees block3D hexahedral brick mesh -> brick (stdBrick) | bbar_brick (bbarBrick) | ssp_brick (SSPbrick)
+      - 'tet_kuhn5': 5-tet alternating Kuhn decomposition into FourNodeTetrahedron
+      - 'tet_freudenthal6': 6-tet Freudenthal decomposition into FourNodeTetrahedron
+
+    Pass ``tags`` to refine selected brick and/or tetrahedron elements in place
+    (selected tetrahedra use 1->8 Bey refinement for ``tet_levels`` passes), or
+    omit ``tags`` to generate a new 3D solid mesh from 8 ``corners`` or
+    ``origin`` + ``lx``, ``ly``, ``lz`` (mm).
+    """
+    if method not in ("block3d", "tet_kuhn5", "tet_freudenthal6"):
+        raise ValueError("method must be block3d, tet_kuhn5, or tet_freudenthal6.")
+    if solid_kind not in BRICK_KINDS:
+        solid_kind = "brick"
+
+    p = _p()
+    if tags:
+        _require_elements(tags)
+        new_nodes, replaced, new_elems = meshing.mesh_selected_solids(
+            p, [int(t) for t in tags], method=method,
+            nx=int(nx), ny=int(ny), nz=int(nz),
+            solid_kind=solid_kind, tet_levels=int(tet_levels))
+        _changed(f"mesh {len(replaced)} solid(s) into {len(new_elems)}")
+        return {
+            "ok": True,
+            "method": method,
+            "solid_kind": solid_kind if method == "block3d" else "tet",
+            "created_nodes": new_nodes,
+            "replaced_elements": replaced,
+            "created_elements": new_elems,
+        }
+
+    if material not in p.materials:
+        raise ValueError(f"Unknown material {material}. Available: {list(p.materials)}")
+    if corners is not None:
+        pts8 = [_point(pt, "corner") for pt in corners]
+        if len(pts8) != 8:
+            raise ValueError("corners must contain exactly 8 [x, y, z] points.")
+    else:
+        ox, oy, oz = _point(origin, "origin") if origin is not None else (0.0, 0.0, 0.0)
+        dx, dy, dz = float(lx), float(ly), float(lz)
+        pts8 = [
+            (ox, oy, oz), (ox + dx, oy, oz),
+            (ox + dx, oy + dy, oz), (ox, oy + dy, oz),
+            (ox, oy, oz + dz), (ox + dx, oy, oz + dz),
+            (ox + dx, oy + dy, oz + dz), (ox, oy + dy, oz + dz),
+        ]
+    sec = next(iter(p.sections), 1)
+    new_nodes, new_elems = meshing.generate_solid_mesh(
+        p, pts8, method=method, nx=int(nx), ny=int(ny), nz=int(nz),
+        mat=int(material), solid_kind=solid_kind, sec=sec)
+    _changed(f"mesh solid ({method}): {len(new_elems)} element(s)")
+    return {
+        "ok": True,
+        "method": method,
+        "solid_kind": solid_kind if method == "block3d" else "tet",
+        "created_nodes": new_nodes,
+        "replaced_elements": [],
+        "created_elements": new_elems,
+    }
 
 
 # --------------------------------------------------------------------------- #
