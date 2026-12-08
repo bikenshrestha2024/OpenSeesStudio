@@ -226,7 +226,7 @@ class _Importer:
                 self.p.elements[tag] = Element(tag, "truss",
                                                [_int(i), _int(j)],
                                                _int(mat), sec, None)
-            elif kind == "ShellMITC4" and len(args) >= 7:
+            elif kind in ("ShellMITC4", "ShellDKGQ", "ShellNLDKGQ") and len(args) >= 7:
                 nodes = [_int(v) for v in args[2:6]]
                 mat, thickness = self.plate_sections.get(
                     _int(args[6]), (self.p.next_material(), 100.0))
@@ -234,7 +234,16 @@ class _Importer:
                     self.p.materials[mat] = Material(mat, "Imported shell", "Elastic")
                 sec = self._section(1.0, 1.0, 1.0, 1.0)
                 self.p.elements[tag] = Element(tag, "shell", nodes, mat, sec,
-                                               None, thickness)
+                                               None, thickness, shell_type=kind)
+            elif kind in ("ShellDKGT", "ShellNLDKGT") and len(args) >= 6:
+                nodes = [_int(v) for v in args[2:5]]
+                mat, thickness = self.plate_sections.get(
+                    _int(args[5]), (self.p.next_material(), 100.0))
+                if mat not in self.p.materials:
+                    self.p.materials[mat] = Material(mat, "Imported shell", "Elastic")
+                sec = self._section(1.0, 1.0, 1.0, 1.0)
+                self.p.elements[tag] = Element(tag, "shell", nodes, mat, sec,
+                                               None, thickness, shell_type=kind)
             elif kind in ("stdBrick", "bbarBrick", "SSPbrick") and len(args) >= 11:
                 solid_kind = {"stdBrick": "brick", "bbarBrick": "bbar_brick",
                               "SSPbrick": "ssp_brick"}[kind]

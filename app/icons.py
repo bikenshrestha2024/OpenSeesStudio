@@ -1009,6 +1009,47 @@ def _draw(p: QPainter, name: str, accent: str) -> None:
                    (4.5, 16.5), (12, 20.5), (19.5, 16.5)):
             _dot(p, pt[0], pt[1], 1.3, INK)
 
+    elif name == "intersect":
+        _pen(p, accent, 1.7)
+        p.drawLine(QPointF(4, 20), QPointF(20, 4))
+        p.drawLine(QPointF(4, 4), QPointF(20, 20))
+        _dot(p, 4, 4, 1.8, INK)
+        _dot(p, 20, 4, 1.8, INK)
+        _dot(p, 4, 20, 1.8, INK)
+        _dot(p, 20, 20, 1.8, INK)
+        _dot(p, 12, 12, 3.0, ORANGE)
+
+    elif name == "mesh_shell":
+        _pen(p, accent, 1.3)
+        _fill(p, "#dcebf9")
+        p.drawRect(QRectF(3.5, 4.5, 17, 15))
+        p.drawLine(QPointF(9.2, 4.5), QPointF(9.2, 19.5))
+        p.drawLine(QPointF(14.8, 4.5), QPointF(14.8, 19.5))
+        p.drawLine(QPointF(3.5, 9.5), QPointF(20.5, 9.5))
+        p.drawLine(QPointF(3.5, 14.5), QPointF(20.5, 14.5))
+        _pen(p, ORANGE, 1.0)
+        p.drawLine(QPointF(3.5, 9.5), QPointF(9.2, 4.5))
+        p.drawLine(QPointF(14.8, 19.5), QPointF(20.5, 14.5))
+
+    elif name == "mesh_solid":
+        _pen(p, accent, 1.3)
+        top = QPolygonF([QPointF(12, 2.5), QPointF(21, 7), QPointF(12, 11.5),
+                         QPointF(3, 7)])
+        left = QPolygonF([QPointF(3, 7), QPointF(12, 11.5), QPointF(12, 21.5),
+                          QPointF(3, 17)])
+        right = QPolygonF([QPointF(21, 7), QPointF(12, 11.5), QPointF(12, 21.5),
+                           QPointF(21, 17)])
+        _fill(p, "#dcebf9"); p.drawPolygon(top)
+        _fill(p, "#a9c8e6"); p.drawPolygon(left)
+        _fill(p, "#c6dcf0"); p.drawPolygon(right)
+        _pen(p, INK, 1.0)
+        p.drawLine(QPointF(7.5, 4.75), QPointF(16.5, 9.25))
+        p.drawLine(QPointF(16.5, 4.75), QPointF(7.5, 9.25))
+        p.drawLine(QPointF(7.5, 9.25), QPointF(7.5, 19.25))
+        p.drawLine(QPointF(16.5, 9.25), QPointF(16.5, 19.25))
+        p.drawLine(QPointF(3, 12), QPointF(12, 16.5))
+        p.drawLine(QPointF(21, 12), QPointF(12, 16.5))
+
     else:  # generic square
         _pen(p, "#8ea6bd")
         p.drawRect(QRectF(5, 5, 14, 14))

@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QDockWidget, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QLineEdit, QInputDialog, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSpinBox, QStackedWidget, QToolBar,
+                               QPushButton, QSpinBox, QStackedWidget, QTabWidget, QToolBar,
                                QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
-from . import (boundary_dialogs, dialogs, icons, opsgen, runcontrol,
+from . import (boundary_dialogs, dialogs, icons, meshing, opsgen, runcontrol,
                tablecopy, tcl, theme, wizards)
 from .device_dialogs import DeviceDialog
 from .dnd import MODEL_ITEM_MIME
@@ -32,7 +32,8 @@ from .hinge_catalog import (MATERIALS as HINGE_MATERIALS,
                             SPRING_HINGE_MATERIALS)
 from .model import (BRICK_KINDS, BoundaryConstraint, DEVICE_KINDS, Element,
                     LoadCase, LiveLoadCase, LoadCombination, Material,
-                    NodalLoad, Node, Project, SOLID_KINDS, SOLID_LABELS,
+                    NodalLoad, Node, Project, SHELL_LABELS, SHELL_TRI_TYPES,
+                    SHELL_TYPES, SOLID_KINDS, SOLID_LABELS,
                     TET_KINDS, Section, flip_solid_nodes,
                     SPRING_DOFS, SpringSupport, default_project, fmt)
 from .pushover import PushoverResultsDialog
@@ -394,6 +395,18 @@ class MainWindow(QMainWindow):
         self.a_subdivide = self._act("Subdivide", "subdivide", self.subdivide, "",
                                      "Split selected beam or truss elements into "
                                      "equal parts")
+        self.a_mesh_shell = self._act(
+            "Mesh Shell", "mesh_shell", self.mesh_shell, "",
+            "Mesh selected shells or generate a meshed shell patch using OpenSees "
+            "(block2D, mesh('quad'), mesh('tri'))")
+        self.a_mesh_solid = self._act(
+            "Mesh Solid", "mesh_solid", self.mesh_solid, "",
+            "Mesh selected solids or generate a 3D solid mesh using OpenSees "
+            "(block3D bricks or conforming tetrahedra)")
+        self.a_intersect = self._act(
+            "Intersect", "intersect", self.intersect_elements, "",
+            "Find intersection points of selected line elements, create nodes "
+            "and split elements at the intersections")
         self.a_mirror = self._act("Mirror", "mirror", self.mirror, "M",
                                   "Mirror selected nodes and elements about a "
                                   "coordinate plane")
@@ -578,18 +591,23 @@ class MainWindow(QMainWindow):
         self.a_lock = self._act("Lock", "unlock", self._toggle_lock, "Ctrl+L",
                                 "Lock model editing to protect analysis results",
                                 checkable=True)
-        self.a_model_visible = self._act("Model", "panel_model",
-                                         lambda on: self.model_dock.setVisible(on), "",
-                                         "Show or hide the model tree", checkable=True)
+        self.a_model_visible = self._act(
+            "Model", "panel_model",
+            lambda on: self._set_side_dock_visible(
+                self.model_dock, on, (self.draw_dock,)), "",
+            "Show or hide the model tree", checkable=True)
         self.a_model_visible.setChecked(True)
         self.a_groups_visible = self._act(
             "Groups", "panel_model",
-            lambda on: self.groups_dock.setVisible(on), "",
+            lambda on: self._set_side_dock_visible(
+                self.groups_dock, on, (self.props_dock, self.results_dock)), "",
             "Show or hide structure and boundary groups", checkable=True)
         self.a_groups_visible.setChecked(True)
-        self.a_props_visible = self._act("Properties", "panel_props",
-                                         lambda on: self.props_dock.setVisible(on), "",
-                                         "Show or hide the properties panel", checkable=True)
+        self.a_props_visible = self._act(
+            "Properties", "panel_props",
+            lambda on: self._set_side_dock_visible(
+                self.props_dock, on, (self.groups_dock, self.results_dock)), "",
+            "Show or hide the properties panel", checkable=True)
         self.a_props_visible.setChecked(False)
         self.a_log_visible = self._act("Messages", "panel_log",
                                        lambda on: self.log_dock.setVisible(on), "",
@@ -608,9 +626,11 @@ class MainWindow(QMainWindow):
 
         self.edit_actions = (self.a_nodes, self.a_elements, self.a_draw_element,
                              self.a_draw_truss, self.a_draw_shell, self.a_draw_solid,
+                             self.a_mesh_shell, self.a_mesh_solid,
                              self.a_wiz_frame2d, self.a_wiz_frame3d,
                              self.a_wiz_truss2d, self.a_wiz_truss3d, self.a_wiz_bridge,
-                             self.a_copy, self.a_subdivide,
+                             self.a_wiz_solid,
+                             self.a_copy, self.a_subdivide, self.a_intersect,
                              self.a_mirror, self.a_support, self.a_material,
                              self.a_spring, self.a_rigid_link, self.a_equal_dof,
                              self.a_diaphragm, self.a_bearing, self.a_isolator,
@@ -640,6 +660,8 @@ class MainWindow(QMainWindow):
         if grid is not None:
             kw["show_grid"] = grid
         if deformed is not None:
+            if deformed:
+                self._clear_design_ratio_overlay()
             kw["show_deformed"] = deformed
         if loads is not None:
             kw["show_loads"] = loads
@@ -675,11 +697,21 @@ class MainWindow(QMainWindow):
         self.viewport.clear_visibility()
         self._status("Activate All: all nodes and elements are visible")
 
+    def _clear_design_ratio_overlay(self) -> None:
+        if self.viewport.show_design_ratios or self.viewport.design_ratios:
+            self.viewport.clear_design_ratios()
+        if getattr(self, "steel_design_dialog", None) is not None:
+            chk = self.steel_design_dialog.show_dc_chk
+            if chk.isChecked():
+                chk.blockSignals(True)
+                chk.setChecked(False)
+                chk.blockSignals(False)
+
     def clean_view(self) -> None:
         self.viewport.stop_animation()
         self.viewport.clear_diagrams()
         self.viewport.clear_reactions()
-        self.viewport.clear_design_ratios()
+        self._clear_design_ratio_overlay()
         self.viewport.set_show(show_deformed=False, show_loads=False,
                                show_node_labels=False, show_element_labels=False)
         for action, state in ((self.a_deformed, False),
@@ -886,9 +918,12 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_draw_shell)
         group.add_large(self.a_draw_solid)
         group.add_large(self.a_subdivide)
+        group.add_large(self.a_mesh_shell)
+        group.add_large(self.a_mesh_solid)
         group = page.add_group("Modify")
         group.add_large(self.a_copy)
         group.add_large(self.a_mirror)
+        group.add_large(self.a_intersect)
         group.add_large(self.a_delete)
         group = page.add_group("Model data")
         group.add_large(self.a_tables_nodes)
@@ -1289,8 +1324,9 @@ class MainWindow(QMainWindow):
     # ============================================================ results view
     def _toggle_beam_diagram(self, checked: bool) -> None:
         if checked:
-            self.results_dock.show()
-            self.results_dock.raise_()
+            self._clear_design_ratio_overlay()
+            self._show_tabbed_dock(
+                self.results_dock, (self.groups_dock, self.props_dock))
             self.results_panel.show_diagram_tab()
             self._refresh_results_panel()
             self._apply_beam_diagram()
@@ -1305,8 +1341,9 @@ class MainWindow(QMainWindow):
 
     def _toggle_deformation(self, checked: bool) -> None:
         if checked:
-            self.results_dock.show()
-            self.results_dock.raise_()
+            self._clear_design_ratio_overlay()
+            self._show_tabbed_dock(
+                self.results_dock, (self.groups_dock, self.props_dock))
             self.results_panel.show_deformation_tab()
             self._refresh_results_panel()
             self._apply_deformation()
@@ -1320,8 +1357,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_reactions(self, checked: bool) -> None:
         if checked:
-            self.results_dock.show()
-            self.results_dock.raise_()
+            self._show_tabbed_dock(
+                self.results_dock, (self.groups_dock, self.props_dock))
             self.results_panel.show_reactions_tab()
             self._refresh_results_panel()
             self._apply_reactions()
@@ -1346,8 +1383,8 @@ class MainWindow(QMainWindow):
             self.a_reactions.setChecked(False)
             self.a_reactions.blockSignals(False)
             return
-        self.results_dock.show()
-        self.results_dock.raise_()
+        self._show_tabbed_dock(
+            self.results_dock, (self.groups_dock, self.props_dock))
         self.viewport.show_loads = False
         self.a_loads_visible.blockSignals(True)
         self.a_loads_visible.setChecked(False)
@@ -1370,7 +1407,7 @@ class MainWindow(QMainWindow):
             self.viewport.update()
 
     def _results_dock_visibility(self, visible: bool) -> None:
-        if visible:
+        if visible or not self.results_dock.isHidden():
             return
         deform_was = self.a_deformation.isChecked()
         diagram_was = self.a_beam_diagram.isChecked()
@@ -1409,6 +1446,7 @@ class MainWindow(QMainWindow):
         """Clear static diagrams, reactions, and live-load overlays for modal view."""
         self.viewport.clear_diagrams()
         self.viewport.clear_reactions()
+        self._clear_design_ratio_overlay()
         for action in (self.a_beam_diagram, self.a_deformation,
                        self.a_reactions):
             action.blockSignals(True)
@@ -1494,8 +1532,9 @@ class MainWindow(QMainWindow):
         res = self._ensure_static_results(scenario)
         if res is None:
             return
-        self.results_dock.show()
-        self.results_dock.raise_()
+        self._clear_design_ratio_overlay()
+        self._show_tabbed_dock(
+            self.results_dock, (self.groups_dock, self.props_dock))
         self.viewport.set_diagrams(
             res, scenario, comps, self.results_panel.diagram_scale_value(),
             self.results_panel.diagram_show_values(),
@@ -1544,6 +1583,7 @@ class MainWindow(QMainWindow):
             envelopes["Vz"] = [(p.x, p.max, p.min) for p in case.shear]
         if not envelopes:
             envelopes["My"] = [(p.x, p.max, p.min) for p in case.moment]
+        self._clear_design_ratio_overlay()
         self.viewport.set_live_load_envelopes(
             envelopes,
             geometry["points"], scenario, mode,
@@ -1561,8 +1601,8 @@ class MainWindow(QMainWindow):
         self.a_beam_diagram.setChecked(True)
         self.a_beam_diagram.blockSignals(False)
         self.ribbon.set_current("Results")
-        self.results_dock.show()
-        self.results_dock.raise_()
+        self._show_tabbed_dock(
+            self.results_dock, (self.groups_dock, self.props_dock))
         self._status(f"Live-load envelope: {scenario} · "
                      f"{', '.join(envelopes)}")
 
@@ -1575,8 +1615,9 @@ class MainWindow(QMainWindow):
         res = self._ensure_static_results(scenario)
         if res is None:
             return
-        self.results_dock.show()
-        self.results_dock.raise_()
+        self._clear_design_ratio_overlay()
+        self._show_tabbed_dock(
+            self.results_dock, (self.groups_dock, self.props_dock))
         self.viewport.clear_diagrams()
         self.a_beam_diagram.blockSignals(True)
         self.a_beam_diagram.setChecked(False)
@@ -1613,7 +1654,35 @@ class MainWindow(QMainWindow):
         self.viewport.update()
 
     # ==================================================================== docks
+    def _show_tabbed_dock(self, dock: QDockWidget,
+                          siblings: tuple[QDockWidget, ...]) -> None:
+        if not dock.isFloating():
+            area = self.dockWidgetArea(dock)
+            for other in siblings:
+                if (other is not dock and not other.isHidden()
+                        and not other.isFloating()
+                        and self.dockWidgetArea(other) == area):
+                    if dock not in self.tabifiedDockWidgets(other):
+                        self.tabifyDockWidget(other, dock)
+                    break
+        dock.show()
+        dock.raise_()
+
+    def _set_side_dock_visible(self, dock: QDockWidget, on: bool,
+                               siblings: tuple[QDockWidget, ...]) -> None:
+        if on:
+            self._show_tabbed_dock(dock, siblings)
+        else:
+            dock.hide()
+
+    def _draw_dock_visibility(self, visible: bool) -> None:
+        if not visible and self.draw_dock.isHidden() and self.viewport.draw_element_mode:
+            self._cancel_draw_mode()
+
     def _make_docks(self) -> None:
+        self.setTabPosition(Qt.LeftDockWidgetArea, QTabWidget.North)
+        self.setTabPosition(Qt.RightDockWidgetArea, QTabWidget.North)
+
         # ---- model tree ------------------------------------------------
         self.tree = ModelTree()
         self.tree.setHeaderHidden(True)
@@ -1646,6 +1715,11 @@ class MainWindow(QMainWindow):
         self.draw_material = QComboBox()
         self.draw_section_label = QLabel("Section")
         self.draw_section = QComboBox()
+        self.draw_shell_type_label = QLabel("Shell type")
+        self.draw_shell_type = QComboBox()
+        for key in SHELL_TYPES:
+            self.draw_shell_type.addItem(SHELL_LABELS[key], key)
+        self.draw_shell_type.currentIndexChanged.connect(self._draw_shell_type_changed)
         self.draw_thickness_label = QLabel("Thickness")
         self.draw_thickness = dialogs.spin(
             UNITS.length(200.0), UNITS.length(1.0), UNITS.length(10000.0),
@@ -1664,18 +1738,27 @@ class MainWindow(QMainWindow):
                          ("Tension only", "tension"),
                          ("Compression only", "compression")):
             self.draw_truss_behavior.addItem(lbl, key)
+        self.draw_intersect_nodes = QCheckBox("Intersect intermediate nodes")
+        self.draw_intersect_nodes.setChecked(True)
+        self.draw_intersect_nodes.setToolTip(
+            "When checked, drawing a line element through existing nodes splits "
+            "it automatically at each intermediate node along the segment.")
         draw_form.addRow("Material", self.draw_material)
         draw_form.addRow(self.draw_section_label, self.draw_section)
         draw_form.addRow(self.draw_truss_behavior_label, self.draw_truss_behavior)
+        draw_form.addRow(self.draw_shell_type_label, self.draw_shell_type)
         draw_form.addRow(self.draw_thickness_label, self.draw_thickness)
         draw_form.addRow(self.draw_solid_kind_label, self.draw_solid_kind)
         self.draw_truss_behavior_label.setVisible(False)
         self.draw_truss_behavior.setVisible(False)
+        self.draw_shell_type_label.setVisible(False)
+        self.draw_shell_type.setVisible(False)
         self.draw_thickness_label.setVisible(False)
         self.draw_thickness.setVisible(False)
         self.draw_solid_kind_label.setVisible(False)
         self.draw_solid_kind.setVisible(False)
         draw_lay.addLayout(draw_form)
+        draw_lay.addWidget(self.draw_intersect_nodes)
         finish = QPushButton("Finish  (Esc / right-click)")
         finish.clicked.connect(self._cancel_draw_mode)
         draw_lay.addWidget(finish)
@@ -1689,9 +1772,11 @@ class MainWindow(QMainWindow):
         draw_dock.setWidget(self.draw_panel)
         draw_dock.setMinimumWidth(230)
         self.addDockWidget(Qt.LeftDockWidgetArea, draw_dock)
-        self.splitDockWidget(self.model_dock, draw_dock, Qt.Vertical)
+        self.tabifyDockWidget(self.model_dock, draw_dock)
         draw_dock.hide()
+        self.model_dock.raise_()
         self.draw_dock = draw_dock
+        self.draw_dock.visibilityChanged.connect(self._draw_dock_visibility)
         self.viewport.elementDrawRequested.connect(self._draw_element_between)
         self.viewport.multiNodeDrawRequested.connect(self._draw_multi_node_element)
         self.viewport.drawModeCancelled.connect(self._cancel_draw_mode)
@@ -1741,7 +1826,7 @@ class MainWindow(QMainWindow):
         dock2.setWidget(self.props)
         dock2.setMinimumWidth(290)
         self.addDockWidget(Qt.RightDockWidgetArea, dock2)
-        self.splitDockWidget(self.groups_dock, dock2, Qt.Vertical)
+        self.tabifyDockWidget(self.groups_dock, dock2)
         self.props_dock = dock2
 
         # ---- results sidebar -------------------------------------------
@@ -1761,6 +1846,7 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(dock2, dock4)
         dock4.hide()
         dock2.hide()
+        self.groups_dock.raise_()
         self.results_dock = dock4
         self.results_dock.visibilityChanged.connect(self._results_dock_visibility)
 
@@ -1781,7 +1867,8 @@ class MainWindow(QMainWindow):
                              (self.groups_dock, self.a_groups_visible),
                              (self.props_dock, self.a_props_visible),
                              (self.log_dock, self.a_log_visible)):
-            dock.visibilityChanged.connect(action.setChecked)
+            dock.visibilityChanged.connect(
+                lambda _vis, d=dock, a=action: a.setChecked(not d.isHidden()))
 
     def _build_props(self) -> None:
         # page 0: overview
@@ -3046,8 +3133,8 @@ class MainWindow(QMainWindow):
 
     def _edit_node(self, tag: int) -> None:
         self.viewport.select_nodes([tag])
-        self.props_dock.show()
-        self.props_dock.raise_()
+        self._show_tabbed_dock(
+            self.props_dock, (self.groups_dock, self.results_dock))
         self.a_props_visible.blockSignals(True)
         self.a_props_visible.setChecked(True)
         self.a_props_visible.blockSignals(False)
@@ -3056,8 +3143,8 @@ class MainWindow(QMainWindow):
 
     def _edit_element(self, tag: int) -> None:
         self.viewport.select_elements([tag])
-        self.props_dock.show()
-        self.props_dock.raise_()
+        self._show_tabbed_dock(
+            self.props_dock, (self.groups_dock, self.results_dock))
         self.a_props_visible.blockSignals(True)
         self.a_props_visible.setChecked(True)
         self.a_props_visible.blockSignals(False)
@@ -3156,6 +3243,7 @@ class MainWindow(QMainWindow):
         self.viewport.set_load_scenario(res.scenario)
         if self.scenario_combo.findText(res.scenario) >= 0:
             self.scenario_combo.setCurrentText(res.scenario)
+        self._clear_design_ratio_overlay()
         self.viewport.set_static_results(res)
         self.viewport.show_loads = False
         self.a_loads_visible.blockSignals(True)
@@ -3292,6 +3380,8 @@ class MainWindow(QMainWindow):
         statuses = {int(k): str(v) for k, v in (payload.get("statuses") or {}).items()}
         show_labels = bool(payload.get("show_labels", True))
         title = str(payload.get("title") or "CSA S6-19")
+        if ratios:
+            self._turn_off_deformed_for_design()
         self.viewport.set_design_ratios(
             ratios, statuses, show_labels=show_labels, title=title)
         self.viewport.show_loads = False
@@ -3561,10 +3651,12 @@ class MainWindow(QMainWindow):
         tags = spec["nodes"]
         kind = spec["kind"]
         if kind == "shell":
-            if len(tags) % 4 != 0 or not tags:
-                self._warn("A shell element needs 4 nodes (i, j, k, l).")
+            st_name = str(spec.get("shell_type") or "ShellMITC4")
+            need = 3 if st_name in SHELL_TRI_TYPES else 4
+            if len(tags) % need != 0 or not tags:
+                self._warn(f"A {st_name} shell element needs {need} nodes.")
                 return
-            groups = [tags[i:i + 4] for i in range(0, len(tags), 4)]
+            groups = [tags[i:i + need] for i in range(0, len(tags), need)]
         elif kind in BRICK_KINDS:
             if len(tags) % 8 != 0 or not tags:
                 self._warn("A brick element needs 8 nodes (4 bottom CCW, 4 top CCW).")
@@ -3608,7 +3700,8 @@ class MainWindow(QMainWindow):
                         spec["vecxz"], spec["thickness"], "",
                         spec.get("behavior", ""), {},
                         spec.get("integration", "Lobatto"),
-                        int(spec.get("integration_points", 5)))
+                        int(spec.get("integration_points", 5)),
+                        str(spec.get("shell_type") or "ShellMITC4"))
             self.project.elements[tag] = e
             created.append(tag)
         self._commit(f"Created {len(created)} element(s)")
@@ -3676,8 +3769,11 @@ class MainWindow(QMainWindow):
         is_solid = mode == "solid"
         self.draw_section_label.setVisible(is_beam or is_truss)
         self.draw_section.setVisible(is_beam or is_truss)
+        self.draw_intersect_nodes.setVisible(is_beam or is_truss)
         self.draw_truss_behavior_label.setVisible(is_truss)
         self.draw_truss_behavior.setVisible(is_truss)
+        self.draw_shell_type_label.setVisible(is_shell)
+        self.draw_shell_type.setVisible(is_shell)
         self.draw_thickness_label.setVisible(is_shell)
         self.draw_thickness.setVisible(is_shell)
         self.draw_solid_kind_label.setVisible(is_solid)
@@ -3693,10 +3789,12 @@ class MainWindow(QMainWindow):
                 "Click a start node, then an end node to create a truss member. "
                 "The end node becomes the next start. Right-click, Esc or Finish ends the tool.")
         elif is_shell:
+            st_name = str(self.draw_shell_type.currentData() or "ShellMITC4")
+            need = 3 if st_name in SHELL_TRI_TYPES else 4
             self.draw_dock.setWindowTitle("Draw Shell")
             self.draw_hint.setText(
-                "Click 4 corner nodes in order (i, j, k, l) to create a ShellMITC4 "
-                "element. Backspace removes last node; Esc or right-click finishes.")
+                f"Click {need} corner nodes in order ({'i, j, k' if need == 3 else 'i, j, k, l'}) "
+                f"to create a {st_name} element. Backspace removes last node; Esc or right-click finishes.")
         else:
             kind = str(self.draw_solid_kind.currentData() or "brick")
             need = 4 if kind == "tet" else 8
@@ -3717,8 +3815,7 @@ class MainWindow(QMainWindow):
                 return
             self._uncheck_other_draw_actions(self.a_draw_element)
             self._configure_draw_panel("beam")
-            self.draw_dock.show()
-            self.draw_dock.raise_()
+            self._show_tabbed_dock(self.draw_dock, (self.model_dock,))
             self.viewport.set_draw_element_mode(True, "beam", 2)
             self._status("Draw Element: click the start node, then the end node. "
                          "Esc or Finish stops.")
@@ -3743,8 +3840,7 @@ class MainWindow(QMainWindow):
                 return
             self._uncheck_other_draw_actions(self.a_draw_truss)
             self._configure_draw_panel("truss")
-            self.draw_dock.show()
-            self.draw_dock.raise_()
+            self._show_tabbed_dock(self.draw_dock, (self.model_dock,))
             self.viewport.set_draw_element_mode(True, "truss", 2)
             self._status("Draw Truss: click the start node, then the end node. "
                          "Esc or Finish stops.")
@@ -3766,13 +3862,14 @@ class MainWindow(QMainWindow):
                 self.a_draw_shell.blockSignals(False)
                 return
             self._uncheck_other_draw_actions(self.a_draw_shell)
+            st_name = str(self.draw_shell_type.currentData() or "ShellMITC4")
+            need = 3 if st_name in SHELL_TRI_TYPES else 4
             self._configure_draw_panel("shell")
-            self.draw_dock.show()
-            self.draw_dock.raise_()
-            self.viewport.set_draw_element_mode(True, "shell", 4)
-            self._status("Draw Shell: click 4 corner nodes (i, j, k, l). "
+            self._show_tabbed_dock(self.draw_dock, (self.model_dock,))
+            self.viewport.set_draw_element_mode(True, "shell", need)
+            self._status(f"Draw Shell ({st_name}): click {need} corner nodes. "
                          "Backspace undoes; Esc or Finish stops.")
-            self._log("Draw Shell active: click 4 corner nodes per ShellMITC4 element.")
+            self._log(f"Draw Shell active: click {need} corner nodes per {st_name} element.")
         elif not (self.a_draw_element.isChecked()
                   or self.a_draw_truss.isChecked()
                   or self.a_draw_solid.isChecked()):
@@ -3793,8 +3890,7 @@ class MainWindow(QMainWindow):
             kind = str(self.draw_solid_kind.currentData() or "brick")
             need = 4 if kind == "tet" else 8
             self._configure_draw_panel("solid")
-            self.draw_dock.show()
-            self.draw_dock.raise_()
+            self._show_tabbed_dock(self.draw_dock, (self.model_dock,))
             self.viewport.set_draw_element_mode(True, kind, need)
             self._status(f"Draw Solid ({kind}): click {need} nodes. "
                          "Backspace undoes; Esc or Finish stops.")
@@ -3805,6 +3901,14 @@ class MainWindow(QMainWindow):
             self.viewport.set_draw_element_mode(False)
             self.draw_dock.hide()
             self._status("Draw Solid finished")
+
+    def _draw_shell_type_changed(self, *_args) -> None:
+        if self.a_draw_shell.isChecked():
+            st_name = str(self.draw_shell_type.currentData() or "ShellMITC4")
+            need = 3 if st_name in SHELL_TRI_TYPES else 4
+            self._configure_draw_panel("shell")
+            self.viewport.set_draw_element_mode(True, "shell", need)
+            self._status(f"Draw Shell ({st_name}): click {need} corner nodes.")
 
     def _draw_solid_kind_changed(self, *_args) -> None:
         if self.a_draw_solid.isChecked():
@@ -3837,13 +3941,16 @@ class MainWindow(QMainWindow):
             return
         sec_tag = next(iter(self.project.sections), 1)
         thickness = UNITS.length_base(self.draw_thickness.value()) if kind == "shell" else 100.0
+        st_name = (str(self.draw_shell_type.currentData() or "ShellMITC4")
+                   if kind == "shell" else "ShellMITC4")
         if kind in TET_KINDS:
             probe = Element(0, kind, node_list, mat, sec_tag)
             if self.project.element_signed_volume(probe) < 0.0:
                 node_list = flip_solid_nodes(kind, node_list)
         tag = self.project.next_element()
         self.project.elements[tag] = Element(
-            tag, kind, node_list, mat, sec_tag, None, thickness)
+            tag, kind, node_list, mat, sec_tag, None, thickness,
+            shell_type=st_name)
         self._commit(f"Created {kind} element {tag} ({node_list})")
         self.viewport.select_elements([tag])
         self._status(f"Created {kind} element {tag} with nodes {node_list}.")
@@ -3863,20 +3970,46 @@ class MainWindow(QMainWindow):
         if sec not in self.project.sections:
             self._warn("Select a valid section in the Draw Element panel.")
             return
-        for element in self.project.elements.values():
-            if len(element.nodes) == 2 and set(element.nodes) == {start, end}:
-                self._warn(f"An element already connects nodes {start} and {end}.")
-                return
         kind = "truss" if self.viewport.draw_mode_kind == "truss" else "beam"
         behavior = (str(self.draw_truss_behavior.currentData() or "")
                     if kind == "truss" else "")
-        tag = self.project.next_element()
-        self.project.elements[tag] = Element(
-            tag, kind, [start, end], mat, sec, None, behavior=behavior)
-        self._commit(f"Created {kind} element {tag} ({start}-{end})")
-        self.viewport.select_elements([tag])
-        self._status(f"Draw {kind.capitalize()}: created element {tag} from node {start} "
-                     f"to node {end}; continue from node {end}.")
+        if self.draw_intersect_nodes.isChecked():
+            mid = meshing.intermediate_nodes_on_segment(self.project, start, end)
+            chain = [start] + mid + [end]
+        else:
+            chain = [start, end]
+
+        existing_pairs = {
+            frozenset(element.nodes)
+            for element in self.project.elements.values()
+            if len(element.nodes) == 2
+        }
+        created: List[int] = []
+        for a, b in zip(chain, chain[1:]):
+            pair = frozenset((a, b))
+            if pair in existing_pairs:
+                continue
+            tag = self.project.next_element()
+            self.project.elements[tag] = Element(
+                tag, kind, [a, b], mat, sec, None, behavior=behavior)
+            existing_pairs.add(pair)
+            created.append(tag)
+        if not created:
+            self._warn(f"An element already connects nodes {start} and {end}.")
+            return
+        if len(created) == 1:
+            self._commit(f"Created {kind} element {created[0]} ({chain[0]}-{chain[-1]})")
+            self._status(
+                f"Draw {kind.capitalize()}: created element {created[0]} from node {start} "
+                f"to node {end}; continue from node {end}.")
+        else:
+            self._commit(
+                f"Created {len(created)} {kind} elements along {start}-{end} "
+                f"through {len(chain) - 2} intermediate node(s)")
+            self._status(
+                f"Draw {kind.capitalize()}: created {len(created)} segments from node {start} "
+                f"to node {end} through intermediate nodes {chain[1:-1]}.")
+        self.viewport.select_elements(created)
 
     def run_wizard(self, kind: str) -> None:
         if not self.project.materials or (kind != "solid_block" and not self.project.sections):
@@ -3945,6 +4078,126 @@ class MainWindow(QMainWindow):
         self.viewport.select_elements(new_elems)
         self._status(f"Created {len(new_elems)} element(s) and "
                      f"{len(new_nodes)} node(s)")
+
+    def mesh_shell(self) -> None:
+        if not self.project.materials:
+            self._warn("Create at least one material before meshing shells.")
+            return
+        selected_shells = sorted(
+            t for t in self.viewport.sel_elements
+            if t in self.project.elements and self.project.elements[t].kind == "shell")
+        dlg = dialogs.MeshShellDialog(self.project, selected_shells, self)
+        if not dlg.exec():
+            return
+        spec = dlg.spec()
+        try:
+            if spec["mode"] == "selected":
+                new_nodes, replaced, new_elems = meshing.mesh_selected_shells(
+                    self.project, selected_shells,
+                    method=spec["method"], nx=spec["nx"], ny=spec["ny"],
+                    mesh_size=spec["mesh_size"], shell_type=spec["shell_type"])
+                if not new_elems:
+                    self._warn("No shell elements were meshed.")
+                    return
+                self._commit(
+                    f"Meshed {len(replaced)} shell(s) into {len(new_elems)} "
+                    f"{spec['shell_type']} element(s)")
+                self.viewport.select_elements(new_elems)
+                self._status(
+                    f"Mesh Shell ({spec['method']}): replaced {len(replaced)} shell(s) "
+                    f"with {len(new_elems)} {spec['shell_type']} ({len(new_nodes)} new node(s))")
+            else:
+                sec = next(iter(self.project.sections), 1)
+                new_nodes, new_elems = meshing.generate_shell_mesh(
+                    self.project, spec["corners"],
+                    method=spec["method"], nx=spec["nx"], ny=spec["ny"],
+                    mesh_size=spec["mesh_size"], mat=spec["mat"],
+                    thickness=spec["thickness"], shell_type=spec["shell_type"],
+                    sec=sec)
+                self._commit(
+                    f"Generated {len(new_elems)} {spec['shell_type']} shell element(s)")
+                self.viewport.select_elements(new_elems)
+                self.viewport.fit()
+                self._status(
+                    f"Mesh Shell ({spec['method']}): created {len(new_elems)} "
+                    f"{spec['shell_type']} ({len(new_nodes)} node(s))")
+        except Exception as exc:
+            self._warn(f"Shell meshing failed: {exc}")
+
+    def mesh_solid(self) -> None:
+        if not self.project.materials:
+            self._warn("Create at least one material before meshing solids.")
+            return
+        selected_solids = sorted(
+            t for t in self.viewport.sel_elements
+            if t in self.project.elements
+            and self.project.elements[t].kind in SOLID_KINDS)
+        dlg = dialogs.MeshSolidDialog(self.project, selected_solids, self)
+        if not dlg.exec():
+            return
+        spec = dlg.spec()
+        try:
+            if spec["mode"] == "selected":
+                new_nodes, replaced, new_elems = meshing.mesh_selected_solids(
+                    self.project, selected_solids,
+                    method=spec["method"], nx=spec["nx"], ny=spec["ny"], nz=spec["nz"],
+                    solid_kind=spec["solid_kind"], tet_levels=spec["tet_levels"])
+                if not new_elems:
+                    self._warn("No solid elements were meshed.")
+                    return
+                self._commit(
+                    f"Meshed {len(replaced)} solid(s) into {len(new_elems)} element(s)")
+                self.viewport.select_elements(new_elems)
+                self._status(
+                    f"Mesh Solid ({spec['method']}): replaced {len(replaced)} solid(s) "
+                    f"with {len(new_elems)} element(s) ({len(new_nodes)} new node(s))")
+            else:
+                sec = next(iter(self.project.sections), 1)
+                new_nodes, new_elems = meshing.generate_solid_mesh(
+                    self.project, spec["corners8"],
+                    method=spec["method"], nx=spec["nx"], ny=spec["ny"], nz=spec["nz"],
+                    mat=spec["mat"], solid_kind=spec["solid_kind"], sec=sec)
+                self._commit(f"Generated {len(new_elems)} solid element(s)")
+                self.viewport.select_elements(new_elems)
+                self.viewport.fit()
+                self._status(
+                    f"Mesh Solid ({spec['method']}): created {len(new_elems)} "
+                    f"solid element(s) ({len(new_nodes)} node(s))")
+        except Exception as exc:
+            self._warn(f"Solid meshing failed: {exc}")
+
+    def intersect_elements(self) -> None:
+        selected = sorted(self.viewport.sel_elements)
+        eligible = [
+            t for t in selected
+            if t in self.project.elements
+            and self.project.elements[t].kind in meshing.LINE_ELEMENT_KINDS
+            and len(self.project.elements[t].nodes) == 2
+        ]
+        if len(eligible) < 2:
+            self._warn("Select at least two line elements (beam, frame, truss, "
+                       "or cable) to find intersections.")
+            return
+        new_nodes, split_orig, new_elems = meshing.intersect_line_elements(
+            self.project, eligible)
+        if not split_orig and not new_nodes:
+            self._status("Intersect: no intersections found among the selected line elements.")
+            QMessageBox.information(
+                self, "Intersect",
+                "No intersections were found among the selected line elements.")
+            return
+        self._commit(
+            f"Intersected {len(split_orig)} element(s) at {len(new_nodes)} new node(s)")
+        if new_nodes:
+            self.viewport.select_nodes(new_nodes)
+        else:
+            self.viewport.select_elements(new_elems)
+        self._log(
+            f"Intersect: created {len(new_nodes)} node(s) and split "
+            f"{len(split_orig)} line element(s) into {len(new_elems)} segment(s).")
+        self._status(
+            f"Intersect: {len(new_nodes)} node(s) created, "
+            f"{len(split_orig)} element(s) split into {len(new_elems)}")
 
     def copy_move(self) -> None:
         node_set = set(self.viewport.sel_nodes)
@@ -4283,19 +4536,30 @@ class MainWindow(QMainWindow):
         self._log(f"CSA S6-19: added/updated {count} sign-pole load combination(s).")
         self._status(f"Generated {count} CSA S6-19 load combination(s)")
 
+    def _turn_off_deformed_for_design(self) -> None:
+        self.viewport.stop_animation()
+        self.viewport.clear_diagrams()
+        self.viewport.show_deformed = False
+        for action in (self.a_deformed, self.a_deformation,
+                       self.a_animate, self.a_beam_diagram):
+            action.blockSignals(True)
+            action.setChecked(False)
+            action.blockSignals(False)
+
     def _on_steel_design_completed(self, res) -> None:
         self.steel_design_results = res
-        show_dc = True
         show_lbl = True
         if self.steel_design_dialog is not None:
-            show_dc = self.steel_design_dialog.show_dc_chk.isChecked()
+            chk = self.steel_design_dialog.show_dc_chk
+            if not chk.isChecked():
+                chk.blockSignals(True)
+                chk.setChecked(True)
+                chk.blockSignals(False)
             show_lbl = self.steel_design_dialog.show_labels_chk.isChecked()
-        if show_dc:
-            ratios = {t: r.governing.max_dc for t, r in res.elements.items()}
-            statuses = {t: r.status for t, r in res.elements.items()}
-            self.viewport.set_design_ratios(ratios, statuses, show_labels=show_lbl)
-        else:
-            self.viewport.clear_design_ratios()
+        self._turn_off_deformed_for_design()
+        ratios = {t: r.governing.max_dc for t, r in res.elements.items()}
+        statuses = {t: r.status for t, r in res.elements.items()}
+        self.viewport.set_design_ratios(ratios, statuses, show_labels=show_lbl)
         self._log(
             f"CSA S6-19 steel check ({res.solver_mode}): {len(res.elements)} element(s) "
             f"checked across {len(res.combos_checked)} combo(s). "
@@ -4309,6 +4573,7 @@ class MainWindow(QMainWindow):
         if not show_dc or self.steel_design_results is None:
             self.viewport.clear_design_ratios()
             return
+        self._turn_off_deformed_for_design()
         ratios = {t: r.governing.max_dc for t, r in self.steel_design_results.elements.items()}
         statuses = {t: r.status for t, r in self.steel_design_results.elements.items()}
         self.viewport.set_design_ratios(ratios, statuses, show_labels=show_labels)
@@ -4397,8 +4662,8 @@ class MainWindow(QMainWindow):
             self.results_panel.component_boxes["My"].setChecked(True)
             self.results_panel.component_boxes["Vz"].setChecked(True)
             self.results_panel.component_boxes["Mz"].setChecked(False)
-        self.results_dock.show()
-        self.results_dock.raise_()
+        self._show_tabbed_dock(
+            self.results_dock, (self.groups_dock, self.props_dock))
         self._apply_beam_diagram()
         env = result.cases["envelope"].moment
         truck = result.cases["truck"].moment
@@ -4692,6 +4957,7 @@ class MainWindow(QMainWindow):
         self.a_loads_visible.blockSignals(True)
         self.a_loads_visible.setChecked(False)
         self.a_loads_visible.blockSignals(False)
+        self._clear_design_ratio_overlay()
         self.viewport.set_static_results(res)
         self._apply_scale()
         self._refresh_mode_combo()
@@ -4804,6 +5070,7 @@ class MainWindow(QMainWindow):
         if not (0 <= index < len(self.pushover_results.steps)):
             return
         step = self.pushover_results.steps[index]
+        self._clear_design_ratio_overlay()
         self.viewport.set_static_results(self.pushover_results.static_at(index))
         self.viewport.set_load_scenario(self.pushover_results.lateral_case)
         self.viewport.show_deformed = True
@@ -4925,6 +5192,7 @@ class MainWindow(QMainWindow):
         self.a_loads_visible.blockSignals(True)
         self.a_loads_visible.setChecked(False)
         self.a_loads_visible.blockSignals(False)
+        self._clear_design_ratio_overlay()
         self.viewport.set_static_results(res)
         self.viewport.show_deformed = True
         self.a_deformed.blockSignals(True)
@@ -5003,6 +5271,7 @@ class MainWindow(QMainWindow):
         self.a_loads_visible.blockSignals(True)
         self.a_loads_visible.setChecked(False)
         self.a_loads_visible.blockSignals(False)
+        self._clear_design_ratio_overlay()
         self.viewport.set_static_results(static)
         self.viewport.show_deformed = True
         self.a_deformed.blockSignals(True)
@@ -5054,6 +5323,7 @@ class MainWindow(QMainWindow):
         self._show_results_dialog()
 
     def _plot_static(self, scenario: str) -> None:
+        self._clear_design_ratio_overlay()
         self.viewport.set_load_scenario(scenario)
         self.viewport.set_static_results(self.static_results)
         self._apply_scale()

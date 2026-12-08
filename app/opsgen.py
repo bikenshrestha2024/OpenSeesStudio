@@ -726,13 +726,18 @@ def build(project: Project, scenario: Optional[str] = None,
             continue
 
         if e.kind == "shell":
-            if len(e.nodes) < 4:
-                log.append(f"Element {e.tag} skipped: shell needs 4 nodes")
+            st_name = str(getattr(e, "shell_type", "") or "ShellMITC4")
+            if st_name not in ("ShellMITC4", "ShellDKGQ", "ShellNLDKGQ",
+                               "ShellDKGT", "ShellNLDKGT"):
+                st_name = "ShellDKGT" if len(e.nodes) == 3 else "ShellMITC4"
+            need = 3 if st_name in ("ShellDKGT", "ShellNLDKGT") else 4
+            if len(e.nodes) < need:
+                log.append(f"Element {e.tag} skipped: {st_name} needs {need} nodes")
                 continue
             st = shell_sec + e.tag
             ops.nDMaterial("ElasticIsotropic", st, mat.E, mat.nu, mat.rho)
             ops.section("PlateFiber", st, st, e.thickness)
-            ops.element("ShellMITC4", e.tag, *e.nodes[:4], st)
+            ops.element(st_name, e.tag, *e.nodes[:need], st)
             continue
 
         if e.kind in DEVICE_KINDS:
@@ -901,14 +906,19 @@ def build(project: Project, scenario: Optional[str] = None,
                 for t in e.nodes:
                     masses[t] = masses.get(t, 0.0) + m
             elif e.kind == "shell":
-                if len(e.nodes) >= 4:
-                    a = 0.5 * abs(_dot(_cross(_sub(project.node_xyz(e.nodes[1]), project.node_xyz(e.nodes[0])),
-                                              _sub(project.node_xyz(e.nodes[2]), project.node_xyz(e.nodes[0])))))
-                    b = 0.5 * abs(_dot(_cross(_sub(project.node_xyz(e.nodes[2]), project.node_xyz(e.nodes[0])),
-                                              _sub(project.node_xyz(e.nodes[3]), project.node_xyz(e.nodes[0])))))
+                if len(e.nodes) >= 3:
+                    c1 = _cross(_sub(project.node_xyz(e.nodes[1]), project.node_xyz(e.nodes[0])),
+                                _sub(project.node_xyz(e.nodes[2]), project.node_xyz(e.nodes[0])))
+                    area = 0.5 * math.sqrt(_dot(c1, c1))
+                    n_used = 3
+                    if len(e.nodes) >= 4:
+                        c2 = _cross(_sub(project.node_xyz(e.nodes[2]), project.node_xyz(e.nodes[0])),
+                                    _sub(project.node_xyz(e.nodes[3]), project.node_xyz(e.nodes[0])))
+                        area += 0.5 * math.sqrt(_dot(c2, c2))
+                        n_used = 4
                     # rho [t/mm^3] * volume [mm^3] = t; 1 OpenSees mass unit = 1000 t
-                    m = mat.rho * (a + b) * e.thickness / 4.0 * 1e-3
-                    for t in e.nodes[:4]:
+                    m = mat.rho * area * e.thickness / float(n_used) * 1e-3
+                    for t in e.nodes[:n_used]:
                         masses[t] = masses.get(t, 0.0) + m
             else:
                 m = mat.rho * sec.A * project.element_length(e) / 2.0 * 1e-3
@@ -1060,17 +1070,21 @@ def _apply_self_weight(project: Project, factor: float, log: List[str],
                     ops.load(t, 0.0, 0.0, f, 0.0, 0.0, 0.0)
             applied += 1
         elif e.kind == "shell":
-            if len(e.nodes) < 4:
+            if len(e.nodes) < 3:
                 continue
             p0 = project.node_xyz(e.nodes[0])
             p1 = project.node_xyz(e.nodes[1])
             p2 = project.node_xyz(e.nodes[2])
-            p3 = project.node_xyz(e.nodes[3])
             c1 = _cross(_sub(p1, p0), _sub(p2, p0))
-            c2 = _cross(_sub(p2, p0), _sub(p3, p0))
-            area = 0.5 * math.sqrt(_dot(c1, c1)) + 0.5 * math.sqrt(_dot(c2, c2))
-            f = -w_unit * area * e.thickness / 4.0
-            for t in e.nodes[:4]:
+            area = 0.5 * math.sqrt(_dot(c1, c1))
+            n_used = 3
+            if len(e.nodes) >= 4:
+                p3 = project.node_xyz(e.nodes[3])
+                c2 = _cross(_sub(p2, p0), _sub(p3, p0))
+                area += 0.5 * math.sqrt(_dot(c2, c2))
+                n_used = 4
+            f = -w_unit * area * e.thickness / float(n_used)
+            for t in e.nodes[:n_used]:
                 ops.load(t, 0.0, 0.0, f, 0.0, 0.0, 0.0)
             applied += 1
         elif e.kind in ("truss", "cable"):
@@ -1126,18 +1140,22 @@ def _trapezoid_loads(project: Project, e: Element, el: ElementLoad,
 
 def _shell_pressure(project: Project, el: ElementLoad, e: Element) -> None:
     """Uniform pressure on a shell is applied as equivalent nodal forces."""
-    if len(e.nodes) < 4:
+    if len(e.nodes) < 3:
         return
     p0 = project.node_xyz(e.nodes[0])
     p1 = project.node_xyz(e.nodes[1])
     p2 = project.node_xyz(e.nodes[2])
-    p3 = project.node_xyz(e.nodes[3])
     c1 = _cross(_sub(p1, p0), _sub(p2, p0))
-    c2 = _cross(_sub(p2, p0), _sub(p3, p0))
-    area = 0.5 * math.sqrt(_dot(c1, c1)) + 0.5 * math.sqrt(_dot(c2, c2))
+    area = 0.5 * math.sqrt(_dot(c1, c1))
+    n_used = 3
+    if len(e.nodes) >= 4:
+        p3 = project.node_xyz(e.nodes[3])
+        c2 = _cross(_sub(p2, p0), _sub(p3, p0))
+        area += 0.5 * math.sqrt(_dot(c2, c2))
+        n_used = 4
     n = _norm(c1)
-    f = el.value * area / 4.0
-    for t in e.nodes[:4]:
+    f = el.value * area / float(n_used)
+    for t in e.nodes[:n_used]:
         ops.load(t, f * n[0], f * n[1], f * n[2], 0.0, 0.0, 0.0)
 
 
@@ -2190,10 +2208,15 @@ def export_tcl(project: Project) -> str:
             A(f"element truss {e.tag} {e.nodes[0]} {e.nodes[1]} "
               f"{_num(sec.A)} {truss_mat}")
         elif e.kind == "shell":
+            st_name = str(getattr(e, "shell_type", "") or "ShellMITC4")
+            if st_name not in ("ShellMITC4", "ShellDKGQ", "ShellNLDKGQ",
+                               "ShellDKGT", "ShellNLDKGT"):
+                st_name = "ShellDKGT" if len(e.nodes) == 3 else "ShellMITC4"
+            need = 3 if st_name in ("ShellDKGT", "ShellNLDKGT") else 4
             st = 900000 + e.tag
             A(f"nDMaterial ElasticIsotropic {st} {_num(mat.E)} {_num(mat.nu)} {_num(mat.rho)}")
             A(f"section PlateFiber {st} {st} {_num(e.thickness)}")
-            A(f"element ShellMITC4 {e.tag} " + " ".join(str(t) for t in e.nodes[:4]) + f" {st}")
+            A(f"element {st_name} {e.tag} " + " ".join(str(t) for t in e.nodes[:need]) + f" {st}")
         else:
             p = project.node_xyz(e.nodes[0])
             q = project.node_xyz(e.nodes[1])

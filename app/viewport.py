@@ -370,6 +370,10 @@ class Viewport(QWidget):
         self.reaction_results = None
         self.reaction_scenario = ""
         self.show_reactions = False
+        if res is not None:
+            self.design_ratios.clear()
+            self.design_status.clear()
+            self.show_design_ratios = False
         self.update()
 
     def set_load_scenario(self, scenario: str) -> None:
@@ -395,6 +399,10 @@ class Viewport(QWidget):
         self.diagram_values = bool(values)
         self.diagram_fill = bool(fill)
         self.show_diagrams = bool(res and self.diagram_components)
+        if self.show_diagrams:
+            self.design_ratios.clear()
+            self.design_status.clear()
+            self.show_design_ratios = False
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
@@ -436,6 +444,10 @@ class Viewport(QWidget):
         self.live_load_scale = max(float(scale), 0.0)
         self.live_load_fill = bool(fill)
         self.show_diagrams = False
+        if self.live_load_envelopes:
+            self.design_ratios.clear()
+            self.design_status.clear()
+            self.show_design_ratios = False
         self.update()
 
     def clear_live_load_envelope(self) -> None:
@@ -484,12 +496,15 @@ class Viewport(QWidget):
                           statuses: Optional[Dict[int, str]] = None,
                           show_labels: bool = True,
                           title: str = "CSA S6-19") -> None:
-        """Display color-coded steel design D/C ratios on elements."""
+        """Display color-coded steel design D/C ratios on undeformed elements."""
         self.design_ratios = {int(k): float(v) for k, v in ratios.items()}
         self.design_status = {int(k): str(v) for k, v in (statuses or {}).items()}
         self.show_design_labels = bool(show_labels)
         self.design_code_label = title or "CSA S6-19"
         self.show_design_ratios = bool(self.design_ratios)
+        if self.show_design_ratios:
+            self.stop_animation()
+            self.show_deformed = False
         self.update()
 
     def clear_design_ratios(self) -> None:
@@ -543,11 +558,12 @@ class Viewport(QWidget):
     def fit_selection(self) -> None:
         if not self.project:
             return
-        pts = [self.project.nodes[t].xyz for t in self.sel_nodes if t in self.project.nodes]
+        display = self._display_node_map()
+        pts = [display[t] for t in self.sel_nodes if t in display]
         for t in self.sel_elements:
             e = self.project.elements.get(t)
             if e:
-                pts += [self.project.node_xyz(i) for i in e.nodes]
+                pts += [display[i] for i in e.nodes if i in display]
         if pts:
             aspect = max(self.width(), 200) / max(self.height(), 150)
             self.camera.fit(pts, aspect)
@@ -579,6 +595,10 @@ class Viewport(QWidget):
         for k, v in kwargs.items():
             if hasattr(self, k):
                 setattr(self, k, bool(v))
+        if kwargs.get("show_deformed"):
+            self.design_ratios.clear()
+            self.design_status.clear()
+            self.show_design_ratios = False
         self.update()
 
     def set_mirror_plane(self, axis: int, coordinate: float) -> None:
@@ -718,7 +738,8 @@ class Viewport(QWidget):
                 s = cam.project(xyz, w, h)
                 if s:
                     dproj[tag] = s
-        node_points = (dproj if (dproj and self.show_deformed) else proj)
+        deformed_active = bool(dproj and self.show_deformed)
+        node_points = (dproj if deformed_active else proj)
 
         # ---- elements --------------------------------------------------
         if self.show_extruded:
@@ -749,7 +770,9 @@ class Viewport(QWidget):
                         "bbar_brick": theme.ELEM_SOLID,
                         "ssp_brick": theme.ELEM_SOLID,
                         "tet": theme.ELEM_SOLID}.get(e.kind, theme.ELEM_BEAM)
-                if selected:
+                if deformed_active:
+                    pen = QPen(QColor("#c3cdd9"), 1.2, Qt.DashLine)
+                elif selected:
                     pen = QPen(theme.SELECTED, 3.4)
                 elif self.show_design_ratios and self.design_ratios:
                     if tag in self.design_ratios:
@@ -757,13 +780,11 @@ class Viewport(QWidget):
                         pen = QPen(dc_color(ratio), 4.4 if ratio > 1.0 else 3.6)
                     else:
                         pen = QPen(QColor("#c5d0dc"), 1.2)
-                elif self.show_deformed and dproj:
-                    pen = QPen(QColor("#c3cdd9"), 1.2, Qt.DashLine)
                 else:
                     pen = QPen(base, 2.6 if e.kind in (
                         "beam", "force_beam", "disp_beam") else 1.9)
                 if e.kind in SOLID_KINDS:
-                    if self.show_deformed and dproj and not selected:
+                    if deformed_active:
                         fill = None
                     else:
                         fill = QColor(base.red(), base.green(), base.blue(),
@@ -776,8 +797,9 @@ class Viewport(QWidget):
                     continue
                 p.setPen(pen)
                 poly = QPolygonF([QPointF(s[0], s[1]) for s in pts])
-                if e.kind == "shell" and len(pts) >= 4:
-                    p.setBrush(QBrush(QColor(113, 136, 165, 28)))
+                if e.kind == "shell" and len(pts) >= 3:
+                    if not deformed_active:
+                        p.setBrush(QBrush(QColor(113, 136, 165, 28)))
                     p.drawPolygon(poly)
                     p.setBrush(Qt.NoBrush)
                 else:
@@ -786,7 +808,7 @@ class Viewport(QWidget):
                     continue
 
         # ---- deformed shape -------------------------------------------
-        if dproj and self.show_deformed and not self.show_extruded:
+        if deformed_active and not self.show_extruded:
             items2 = []
             for tag, e in self.project.elements.items():
                 if not self.is_element_visible(tag, e):
@@ -797,16 +819,41 @@ class Viewport(QWidget):
                 items2.append((sum(s[2] for s in pts) / len(pts), tag, e, pts))
             items2.sort(key=lambda x: -x[0])
             for depth, tag, e, pts in items2:
+                selected = tag in self.sel_elements
                 if e.kind in SOLID_KINDS:
-                    dpen = QPen(theme.DEFORMED, 2.0)
-                    dfill = QColor(theme.DEFORMED.red(),
-                                   theme.DEFORMED.green(),
-                                   theme.DEFORMED.blue(), 28)
+                    if selected:
+                        dpen = QPen(theme.SELECTED, 3.4)
+                        dfill = QColor(theme.SELECTED.red(),
+                                       theme.SELECTED.green(),
+                                       theme.SELECTED.blue(), 64)
+                    else:
+                        dpen = QPen(theme.DEFORMED, 2.0)
+                        dfill = QColor(theme.DEFORMED.red(),
+                                       theme.DEFORMED.green(),
+                                       theme.DEFORMED.blue(), 28)
                     _draw_solid(p, pts, e.kind, dpen, dfill)
                     continue
-                p.setPen(QPen(theme.DEFORMED, 2.8 if e.kind in (
-                    "beam", "force_beam", "disp_beam") else 2.0))
-                p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in pts]))
+                if selected:
+                    pen = QPen(theme.SELECTED, 3.4)
+                elif self.show_design_ratios and self.design_ratios:
+                    if tag in self.design_ratios:
+                        ratio = self.design_ratios[tag]
+                        pen = QPen(dc_color(ratio), 4.4 if ratio > 1.0 else 3.6)
+                    else:
+                        pen = QPen(QColor("#c5d0dc"), 1.2)
+                else:
+                    pen = QPen(theme.DEFORMED, 2.8 if e.kind in (
+                        "beam", "force_beam", "disp_beam") else 2.0)
+                p.setPen(pen)
+                poly = QPolygonF([QPointF(s[0], s[1]) for s in pts])
+                if e.kind == "shell" and len(pts) >= 3:
+                    c = theme.SELECTED if selected else theme.DEFORMED
+                    p.setBrush(QBrush(QColor(c.red(), c.green(), c.blue(),
+                                             64 if selected else 28)))
+                    p.drawPolygon(poly)
+                    p.setBrush(Qt.NoBrush)
+                else:
+                    p.drawPolyline(poly)
 
         # ---- beam force diagrams --------------------------------------
         if self.show_diagrams and self.diagram_results:
@@ -880,7 +927,7 @@ class Viewport(QWidget):
             for tag, e in self.project.elements.items():
                 if not self.is_element_visible(tag, e):
                     continue
-                pts = [proj.get(t) for t in e.nodes]
+                pts = [node_points.get(t) for t in e.nodes]
                 if any(s is None for s in pts) or not pts:
                     continue
                 mx = sum(s[0] for s in pts) / len(pts)
@@ -1002,7 +1049,7 @@ class Viewport(QWidget):
                               75 if selected else 42)
                 _draw_solid(p, screen, e.kind, pen, fill)
                 continue
-            if e.kind == "shell" and len(screen) >= 4:
+            if e.kind == "shell" and len(screen) >= 3:
                 p.setPen(QPen(color, 2.2 if selected else 1.4))
                 p.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 55)))
                 p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in screen]))
@@ -2186,6 +2233,15 @@ class Viewport(QWidget):
                 d = _point_segment_distance(pos.x(), pos.y(), a[0], a[1], b[0], b[1])
                 if d < best_ed:
                     best_elem, best_ed = tag, d
+            if e.kind == "shell" and len(pts) >= 3:
+                d = _point_segment_distance(pos.x(), pos.y(),
+                                            pts[-1][0], pts[-1][1],
+                                            pts[0][0], pts[0][1])
+                if d < best_ed:
+                    best_elem, best_ed = tag, d
+                fdepth = sum(s[2] for s in pts) / len(pts)
+                solid_faces.append((fdepth, tag,
+                                    QPolygonF([QPointF(s[0], s[1]) for s in pts])))
         if best_elem is not None:
             return None, best_elem
         if solid_faces:

@@ -555,6 +555,16 @@ def _rect_torsion(a: float, b: float) -> float:
     return a * b ** 3 * (1.0 / 3.0 - 0.21 * r * (1.0 - r ** 4 / 12.0))
 
 
+SHELL_QUAD_TYPES = ("ShellMITC4", "ShellDKGQ", "ShellNLDKGQ")
+SHELL_TRI_TYPES = ("ShellDKGT", "ShellNLDKGT")
+SHELL_TYPES = SHELL_QUAD_TYPES + SHELL_TRI_TYPES
+SHELL_LABELS = {
+    "ShellMITC4": "4-node MITC4 (ShellMITC4)",
+    "ShellDKGQ": "4-node DKGQ (ShellDKGQ)",
+    "ShellNLDKGQ": "4-node Nonlinear DKGQ (ShellNLDKGQ)",
+    "ShellDKGT": "3-node DKGT (ShellDKGT)",
+    "ShellNLDKGT": "3-node Nonlinear DKGT (ShellNLDKGT)",
+}
 BRICK_KINDS = ("brick", "bbar_brick", "ssp_brick")
 TET_KINDS = ("tet",)
 SOLID_KINDS = BRICK_KINDS + TET_KINDS
@@ -613,6 +623,7 @@ class Element:
     device: Dict = field(default_factory=dict)   # bearing/isolator/damper data
     integration: str = "Lobatto"          # force/disp beam integration
     integration_points: int = 5
+    shell_type: str = "ShellMITC4"        # ShellMITC4|ShellDKGQ|ShellNLDKGQ|ShellDKGT|ShellNLDKGT
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)

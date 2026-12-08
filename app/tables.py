@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 from . import theme
 from .model import (BRICK_KINDS, ELEMENT_KINDS, Element, ElementLoad,
                     LoadCase, LoadCombination, Material, NodalLoad, Node,
-                    Project, SECTION_SHAPES, SOLID_KINDS, Section, fmt)
+                    Project, SECTION_SHAPES, SOLID_KINDS, TET_KINDS, Section, fmt)
 from .units import UNITS
 
 
@@ -583,9 +583,13 @@ class TablesDialog(QDialog):
             for text in row[2:10]:
                 if text.strip():
                     ns.append(tag(text, f"Element {t} node"))
-            need = 8 if kind in BRICK_KINDS else (4 if kind in ("shell", "tet") else 2)
-            if len(ns) != need:
-                errors.append(f"Element {t}: {kind} needs {need} nodes, got {len(ns)}")
+            if kind == "shell":
+                if len(ns) not in (3, 4):
+                    errors.append(f"Element {t}: shell needs 3 or 4 nodes, got {len(ns)}")
+            else:
+                need = 8 if kind in BRICK_KINDS else (4 if kind in TET_KINDS else 2)
+                if len(ns) != need:
+                    errors.append(f"Element {t}: {kind} needs {need} nodes, got {len(ns)}")
             for nt in ns:
                 if nt not in nodes:
                     errors.append(f"Element {t}: node {nt} does not exist")

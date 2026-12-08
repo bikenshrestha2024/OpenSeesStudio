@@ -9,10 +9,10 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
-    QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget,
-    QTextBrowser, QVBoxLayout, QWidget,
+    QMessageBox, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
+    QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from . import opsgen, theme
@@ -54,7 +54,13 @@ class ElementDesignReportDialog(QDialog):
         self.setWindowTitle(
             f"CSA S6-19 Design Report — Element {result.elem_tag} "
             f"({result.section_name})")
-        self.resize(840, 700)
+        screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            self.resize(min(840, max(560, avail.width() - 60)),
+                        min(680, max(440, avail.height() - 80)))
+        else:
+            self.resize(840, 660)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
@@ -112,14 +118,17 @@ class SteelDesignDialog(BaseDialog):
                  selected_elements: Optional[List[int]] = None,
                  model_locked: bool = False,
                  parent=None) -> None:
-        super().__init__("CSA S6-19 Steel Member Design Check", parent, 1140)
+        super().__init__("CSA S6-19 Steel Member Design Check", parent, 820)
         self.setModal(False)
         self.project = project
         self.static_cache = static_cache if static_cache is not None else {}
         self.selected_elements = list(selected_elements or [])
         self.model_locked = bool(model_locked)
         self.results: Optional[SteelDesignResults] = None
-        self.resize(1160, 740)
+        self._fitted_once = False
+        self.setMinimumSize(780, 480)
+        self.body.setContentsMargins(10, 8, 10, 8)
+        self.body.setSpacing(6)
 
         self.tabs = QTabWidget()
         self.body.addWidget(self.tabs, 1)
@@ -144,7 +153,30 @@ class SteelDesignDialog(BaseDialog):
         footer.addWidget(close_btn)
         self.body.addLayout(footer)
 
+        self._fit_to_screen()
         self.refresh_project()
+
+    def _fit_to_screen(self) -> None:
+        parent = self.parentWidget()
+        screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1040, 640)
+            return
+        avail = screen.availableGeometry()
+        max_w = max(780, avail.width() - 48)
+        max_h = max(480, avail.height() - 64)
+        w = min(1080, max_w)
+        h = min(660, max_h)
+        self.resize(w, h)
+        cx = avail.left() + max(0, (avail.width() - w) // 2)
+        cy = avail.top() + max(0, (avail.height() - h) // 2)
+        self.move(cx, cy)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._fitted_once:
+            self._fitted_once = True
+            self._fit_to_screen()
 
     # ------------------------------------------------------------------ UI
     def _build_setup_tab(self) -> None:
@@ -157,7 +189,10 @@ class SteelDesignDialog(BaseDialog):
 
         gen_box = QGroupBox("CSA S6-19 Sign Pole Load Combination Generator")
         g_lay = QVBoxLayout(gen_box)
+        g_lay.setContentsMargins(8, 8, 8, 8)
+        g_lay.setSpacing(5)
         g_form = QFormLayout()
+        g_form.setVerticalSpacing(4)
         self.steel_dead_edit = QLineEdit()
         self.steel_dead_edit.setPlaceholderText("Comma-separated, e.g. DL")
         self.other_dead_edit = QLineEdit()
@@ -211,15 +246,25 @@ class SteelDesignDialog(BaseDialog):
         c_lay.addLayout(c_bar)
 
         self.combo_list = QListWidget()
+        self.combo_list.setMinimumHeight(90)
         self.combo_list.itemChanged.connect(self._update_combo_count)
         c_lay.addWidget(self.combo_list, 1)
         left.addWidget(combo_box, 1)
         lay.addLayout(left, 3)
 
-        # Right column: Design parameters
+        # Right column: Design parameters inside a scroll area so dialog always fits screen
         right_box = QGroupBox("CSA S6-19 Design Parameters")
-        r_lay = QVBoxLayout(right_box)
+        right_outer = QVBoxLayout(right_box)
+        right_outer.setContentsMargins(4, 6, 4, 6)
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_inner = QWidget()
+        r_lay = QVBoxLayout(right_inner)
+        r_lay.setContentsMargins(6, 4, 6, 4)
+        r_lay.setSpacing(4)
         form = QFormLayout()
+        form.setVerticalSpacing(4)
 
         self.fy_spin = spin(300.0, 50.0, 1200.0, 1, 10.0, " MPa")
         self.use_mat_fy_chk = QCheckBox("Use material Fy when defined")
@@ -321,6 +366,8 @@ class SteelDesignDialog(BaseDialog):
         r_lay.addWidget(self.selected_only_chk)
         r_lay.addWidget(self.infer_dodec_chk)
         r_lay.addStretch(1)
+        right_scroll.setWidget(right_inner)
+        right_outer.addWidget(right_scroll, 1)
         lay.addWidget(right_box, 2)
 
         self.tabs.addTab(page, "Setup & Load Combinations")
