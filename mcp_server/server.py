@@ -52,7 +52,8 @@ from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 from app import (groundmotion, hinge_catalog, live_load as live_load_engine,
                  meshing, moment_curvature as moment_curvature_engine, opsgen,
                  tcl, wizards)
-from app import section_property, steel_design
+from app import (aluminum_design, concrete_design, section_property,
+                 steel_design, timber_design)
 from app.model import (BRICK_KINDS, BoundaryConstraint, Element, ElementLoad,  # noqa: E402
                        GroundMotionRecord, HingeDefinition, Lane, LoadCase,
                        LoadCombination, Material, NodalLoad, Node, Project,
@@ -77,6 +78,9 @@ class State:
         self.spectrum: Optional[opsgen.ResponseSpectrumResults] = None
         self.live_load: Optional[dict] = None
         self.steel_design: Optional[steel_design.SteelDesignResults] = None
+        self.aluminum_design: Optional[aluminum_design.AluminumDesignResults] = None
+        self.concrete_design: Optional[concrete_design.ConcreteDesignResults] = None
+        self.timber_design: Optional[timber_design.TimberDesignResults] = None
         self.gui = GuiClient()
         self.synced_nodes: int = 0
 
@@ -1226,6 +1230,9 @@ def moment_curvature(section: str = "rectangular",
                                 if include_curve else []),
         }
 
+    pmm = moment_curvature_engine.calculate_interaction_diagram(
+        inputs, phic=0.75, phis=0.90, confinement_type="tied",
+        theta_steps=16, p_steps=21)
     payload: Dict[str, Any] = {
         "section": inputs.section,
         "axis": axis,
@@ -1233,6 +1240,13 @@ def moment_curvature(section: str = "rectangular",
         "Ast_mm2": result.Ast,
         "reinforcement_ratio": result.reinforcement_ratio,
         "Lp_mm": result.Lp_mm,
+        "pmm_csa_s6_19": {
+            "Po_kN": pmm.p_ro,
+            "Pr_max_kN": pmm.p_r_max,
+            "Pr_tension_kN": pmm.p_r_tension,
+            "pm_strong": [[float(m), float(p)] for m, p in pmm.pm_strong],
+            "pm_weak": [[float(m), float(p)] for m, p in pmm.pm_weak],
+        },
         "confinement": {
             "fcc_MPa": result.confinement.get("fcc"),
             "ecc": result.confinement.get("ecc"),
@@ -1291,13 +1305,46 @@ def list_materials() -> List[dict]:
 @server.tool()
 @_locked
 def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
-                 nu: float = 0.3, rho: float = 7.85e-9, fy: float = 0.235,
-                 b: float = 0.01, fc: float = 0.030) -> dict:
-    """Add a material (Elastic, ElasticPP, Steel02 or Concrete02). E in kN/mm^2."""
+                 nu: float = 0.3, rho: float = 7.85e-9, fy: float = 0.350,
+                 b: float = 0.01, fc: float = 0.035,
+                 category: str = "", fu: float = 0.0,
+                 timber_type: str = "Sawn Lumber",
+                 timber_category: str = "Beam and Stringer",
+                 timber_species: str = "Douglas Fir-Larch",
+                 timber_grade: str = "No. 1") -> dict:
+    """Add a material (category: Steel, Concrete, Aluminum, Timber, or Rebar;
+    kind: Elastic, ElasticPP, Steel02, Concrete02, or Timber). E in kN/mm^2."""
+    from app.model import MATERIAL_CATEGORIES, create_material_template
     tag = _p().next_material()
-    _p().materials[tag] = Material(tag, name, kind, E, nu, rho, fy, b, fc)
+    if category in MATERIAL_CATEGORIES:
+        m = create_material_template(tag, category, name=name)
+        if kind and kind != "Elastic":
+            m.kind = kind
+        if E != 200.0:
+            m.E = E
+        if nu != 0.3:
+            m.nu = nu
+        if rho != 7.85e-9:
+            m.rho = rho
+        if fy != 0.350:
+            m.fy = fy
+        if fu > 0.0:
+            m.fu = fu
+        if b != 0.01:
+            m.b = b
+        if fc != 0.035:
+            m.fc = fc
+    else:
+        m = Material(tag, name, kind, E, nu, rho, fy, b, fc,
+                     fu=fu if fu > 0.0 else 0.480)
+    if kind == "Timber" or category == "Timber":
+        spec = timber_design.lookup_timber_spec(
+            timber_type, timber_category, timber_species, timber_grade)
+        if spec is not None:
+            timber_design.apply_timber_spec_to_material(m, spec)
+    _p().materials[tag] = m
     _changed(f"add material {tag}")
-    return {"ok": True, "tag": tag}
+    return {"ok": True, "tag": tag, "category": m.effective_category()}
 
 
 @server.tool()
@@ -3009,6 +3056,156 @@ def gui_show_design_ratios(show: bool = True, show_labels: bool = True) -> dict:
     })
     return {"ok": True, "showing": True, "elements": len(res.elements),
             "max_dc": res.max_dc}
+
+
+@server.tool()
+@_locked
+def run_aluminum_design_s6_19(
+    combos: Optional[List[str]] = None,
+    elements: Optional[List[int]] = None,
+    aluminum_only: bool = True,
+    alloy: str = "6061-T6 (Extrusion)",
+    weld_condition: str = "unwelded",
+    ltb_bracing: str = "auto_bay",
+    show_in_gui: bool = True,
+) -> dict:
+    """Run CSA S6-19 Section 17 aluminum member flexure, shear, and axial checks."""
+    p = _p()
+    combo_list = list(combos) if combos else (list(p.combos.keys()) or list(p.cases.keys()))
+    spec = aluminum_design.ALUMINUM_ALLOYS.get(alloy)
+    cfg = aluminum_design.AluminumDesignConfig(
+        combos=combo_list,
+        elements=[int(t) for t in elements] if elements else None,
+        aluminum_only=bool(aluminum_only),
+        alloy=alloy,
+        fy_mpa=spec.Fy if spec else 240.0,
+        fu_mpa=spec.Fu if spec else 260.0,
+        fwy_mpa=spec.Fwy if spec else 105.0,
+        fwu_mpa=spec.Fwu if spec else 165.0,
+        heat_treated=spec.heat_treated if spec else True,
+        weld_condition=str(weld_condition),
+        ltb_bracing=str(ltb_bracing),
+    )
+    res = aluminum_design.run_csa_s6_19_aluminum_check(p, cfg)
+    STATE.aluminum_design = res
+    if show_in_gui and STATE.gui.connected:
+        STATE.gui.call("show_design_ratios", {
+            "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 17 Aluminum",
+            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+            "statuses": {str(t): r.status for t, r in res.elements.items()},
+        })
+    return {
+        "checked_elements": len(res.elements),
+        "pass_count": res.pass_count,
+        "fail_count": res.fail_count,
+        "max_dc": res.max_dc,
+        "max_dc_elem": res.max_dc_elem,
+        "rows": [{
+            "elem_tag": r.elem_tag, "section": r.section_name, "class": r.alum_class,
+            "combo": r.governing.combo, "end": r.governing.end,
+            "axial_dc": r.governing.axial_dc, "bending_dc": r.governing.bending_dc,
+            "shear_dc": r.governing.shear_dc, "max_dc": r.governing.max_dc,
+            "clause": r.governing.governing_clause, "status": r.status,
+        } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)],
+    }
+
+
+@server.tool()
+@_locked
+def run_concrete_design_s6_19(
+    combos: Optional[List[str]] = None,
+    elements: Optional[List[int]] = None,
+    concrete_only: bool = True,
+    fc_mpa: float = 35.0,
+    fy_mpa: float = 400.0,
+    member_type: str = "auto",
+    shear_method: str = "general",
+    confinement_type: str = "tied",
+    show_in_gui: bool = True,
+) -> dict:
+    """Run CSA S6-19 Section 8 RC beam and column (3D P-M-M + shear) design checks."""
+    p = _p()
+    combo_list = list(combos) if combos else (list(p.combos.keys()) or list(p.cases.keys()))
+    cfg = concrete_design.ConcreteDesignConfig(
+        combos=combo_list,
+        elements=[int(t) for t in elements] if elements else None,
+        concrete_only=bool(concrete_only),
+        fc_mpa=float(fc_mpa),
+        fy_mpa=float(fy_mpa),
+        fyt_mpa=float(fy_mpa),
+        member_type=str(member_type),
+        shear_method=str(shear_method),
+        confinement_type=str(confinement_type),
+    )
+    res = concrete_design.run_csa_s6_19_concrete_check(p, cfg)
+    STATE.concrete_design = res
+    if show_in_gui and STATE.gui.connected:
+        STATE.gui.call("show_design_ratios", {
+            "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 8 Concrete",
+            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+            "statuses": {str(t): r.status for t, r in res.elements.items()},
+        })
+    return {
+        "checked_elements": len(res.elements),
+        "pass_count": res.pass_count,
+        "fail_count": res.fail_count,
+        "max_dc": res.max_dc,
+        "max_dc_elem": res.max_dc_elem,
+        "rows": [{
+            "elem_tag": r.elem_tag, "section": r.section_name, "role": r.member_role,
+            "combo": r.governing.combo, "end": r.governing.end,
+            "axial_dc": r.governing.axial_dc, "flexure_pmm_dc": r.governing.flexure_pmm_dc,
+            "shear_dc": r.governing.shear_dc, "max_dc": r.governing.max_dc,
+            "clause": r.governing.governing_clause, "status": r.status,
+        } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)],
+    }
+
+
+@server.tool()
+@_locked
+def run_timber_design_s6_19(
+    combos: Optional[List[str]] = None,
+    elements: Optional[List[int]] = None,
+    timber_only: bool = True,
+    service_condition: str = "wet",
+    bearing_length_mm: float = 150.0,
+    bearing_angle_deg: float = 90.0,
+    show_in_gui: bool = True,
+) -> dict:
+    """Run CSA S6-19 Section 9 timber flexure, shear, axial, and bearing design checks."""
+    p = _p()
+    combo_list = list(combos) if combos else (list(p.combos.keys()) or list(p.cases.keys()))
+    cfg = timber_design.TimberDesignConfig(
+        combos=combo_list,
+        elements=[int(t) for t in elements] if elements else None,
+        timber_only=bool(timber_only),
+        service_condition=str(service_condition),
+        bearing_length_mm=float(bearing_length_mm),
+        bearing_angle_deg=float(bearing_angle_deg),
+    )
+    res = timber_design.run_csa_s6_19_timber_check(p, cfg)
+    STATE.timber_design = res
+    if show_in_gui and STATE.gui.connected:
+        STATE.gui.call("show_design_ratios", {
+            "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 9 Timber",
+            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+            "statuses": {str(t): r.status for t, r in res.elements.items()},
+        })
+    return {
+        "checked_elements": len(res.elements),
+        "pass_count": res.pass_count,
+        "fail_count": res.fail_count,
+        "max_dc": res.max_dc,
+        "max_dc_elem": res.max_dc_elem,
+        "rows": [{
+            "elem_tag": r.elem_tag, "section": r.section_name, "grade": r.species_grade,
+            "combo": r.governing.combo, "end": r.governing.end, "KD": r.governing.KD,
+            "axial_dc": r.governing.axial_dc, "bending_dc": r.governing.bending_dc,
+            "shear_dc": r.governing.shear_dc, "bearing_dc": r.governing.bearing_dc,
+            "max_dc": r.governing.max_dc, "clause": r.governing.governing_clause,
+            "status": r.status,
+        } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)],
+    }
 
 
 # --------------------------------------------------------------------------- #

@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
+                               QCompleter, QDialog,
                                QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem,
-                               QMessageBox, QPushButton, QRadioButton,
+                               QMenu, QMessageBox, QPushButton, QRadioButton,
                                QSpinBox, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
@@ -22,13 +23,15 @@ from .groundmotion import load_ground_motion
 from .hinge_catalog import (MATERIALS as HINGE_MATERIALS,
                             SPRING_HINGE_MATERIALS,
                             image_path as hinge_image)
-from .model import (BRICK_KINDS, COMBINATION_KINDS, ELEMENT_KINDS,
-                    LOADCASE_KINDS, LOAD_DIRECTIONS, MATERIAL_KINDS,
+from .model import (BRICK_KINDS, CATEGORY_OPENSEES_KINDS, COMBINATION_KINDS,
+                    ELEMENT_KINDS, LOADCASE_KINDS, LOAD_DIRECTIONS,
+                    MATERIAL_CATEGORIES, MATERIAL_KINDS,
                     SECTION_SHAPES, SHAPE_LABELS, SHELL_LABELS,
                     SHELL_QUAD_TYPES, SHELL_TRI_TYPES, SHELL_TYPES,
                     SOLID_KINDS, SOLID_LABELS, TET_KINDS,
                     Element, LoadCase, LoadCombination, Material, Project,
-                    Section, TimeHistoryCase, fmt)
+                    Section, TimeHistoryCase, apply_material_template,
+                    create_material_template, fmt)
 from .units import UNITS
 
 
@@ -776,7 +779,7 @@ class MirrorDialog(BaseDialog):
 # --------------------------------------------------------------------------- #
 class MaterialDialog(BaseDialog):
     def __init__(self, project: Project, parent=None) -> None:
-        super().__init__("Material Library", parent, 640)
+        super().__init__("Material Library", parent, 700)
         self.project = project
         self.materials: Dict[int, Material] = copy.deepcopy(project.materials)
         self.current: Optional[Material] = None
@@ -784,51 +787,177 @@ class MaterialDialog(BaseDialog):
         row = QHBoxLayout()
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMinimumWidth(210)
+        self.list.setMinimumWidth(215)
         self.list.currentRowChanged.connect(self._select)
         left.addWidget(self.list)
         btns = QHBoxLayout()
-        add = QPushButton("New")
-        add.clicked.connect(self._add)
+        self.add_btn = QPushButton("New")
+        self.add_btn.setToolTip("Create a new material from a template")
+        self.add_menu = QMenu(self)
+        for label, cat in (
+            ("Steel  (fy = 350 MPa, fu = 480 MPa, E = 200 GPa)", "Steel"),
+            ("Concrete  (f'c = 35 MPa, Ec = 26.6 GPa)", "Concrete"),
+            ("Aluminum  (6061-T6, Fy = 240 MPa, E = 70 GPa)", "Aluminum"),
+            ("Timber  (CSA S6-19 D.Fir-L No. 1)", "Timber"),
+            ("Rebar  (400W, fy = 400 MPa, fu = 540 MPa)", "Rebar"),
+        ):
+            act = self.add_menu.addAction(label)
+            act.setData(cat)
+            act.triggered.connect(lambda _checked=False, c=cat: self._add_template(c))
+        self.add_btn.setMenu(self.add_menu)
         rem = QPushButton("Delete")
         rem.clicked.connect(self._remove)
-        btns.addWidget(add); btns.addWidget(rem)
+        btns.addWidget(self.add_btn)
+        btns.addWidget(rem)
         left.addLayout(btns)
         row.addLayout(left, 1)
 
         right = QVBoxLayout()
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self._form = form
+
         self.name = QLineEdit()
+        self.category = QComboBox()
+        self.category.addItems(MATERIAL_CATEGORIES)
         self.kind = QComboBox()
         self.kind.addItems(MATERIAL_KINDS)
+
+        self.fc = spin(UNITS.stress(0.035), 0.0, 1e18, 2, UNITS.stress(0.005),
+                       UNITS.stress_unit)
         self.E = spin(UNITS.stress(200.0), 0, 1e18, 2, UNITS.stress(10.0),
                       UNITS.stress_unit)
-        self.nu = spin(0.3, 0.0, 0.499, 2, 0.01)
+        self._auto_ec_btn = QPushButton("4500√f'c")
+        self._auto_ec_btn.setToolTip("Compute Ec = 4500√f'c and fcr = 0.4√f'c (CSA S6-19)")
+        self._auto_ec_btn.setFixedWidth(78)
+        self._auto_ec_btn.clicked.connect(self._calc_concrete_ec)
+        self._e_row = QHBoxLayout()
+        self._e_row.setContentsMargins(0, 0, 0, 0)
+        self._e_row.addWidget(self.E, 1)
+        self._e_row.addWidget(self._auto_ec_btn)
+
+        self.nu = spin(0.30, 0.0, 0.499, 2, 0.01)
+        self.G_display = QLineEdit()
+        self.G_display.setReadOnly(True)
+        self.G_display.setStyleSheet(
+            f"background: #f3f5f8; color: {theme.MUTED};"
+        )
         rho_value = UNITS.density(7.85e-9)
         rho_decimals = 2 if abs(rho_value) >= 0.01 else 12
         self.rho = spin(rho_value, 0, UNITS.density(1e-3), rho_decimals,
                         UNITS.density(1e-9), UNITS.density_unit)
-        self.fy = spin(UNITS.stress(0.235), 0, 1e18, 2, UNITS.stress(0.01),
+
+        self.fy = spin(UNITS.stress(0.350), 0, 1e18, 2, UNITS.stress(0.01),
                        UNITS.stress_unit)
-        self.b = spin(0.01, 0, 1, 2, 0.005)
-        self.fc = spin(UNITS.stress(0.030), -1e18, 1e18, 2, UNITS.stress(0.005),
+        self.fu = spin(UNITS.stress(0.480), 0, 1e18, 2, UNITS.stress(0.01),
                        UNITS.stress_unit)
-        self.epsc0 = spin(-0.002, -1, 1, 5, 0.0005)
-        self.fpcu = spin(UNITS.stress(-0.006), -1e18, 1e18, 2, UNITS.stress(0.001),
+        self.b = spin(0.01, 0, 1, 3, 0.005)
+        self.eps_su = spin(0.10, 0.001, 0.50, 3, 0.01)
+
+        self.ft = spin(UNITS.stress(0.00237), 0, 1e18, 2, UNITS.stress(0.0005),
+                       UNITS.stress_unit)
+        self.epsc0 = spin(-0.002, -1, 0, 5, 0.0005)
+        self.fpcu = spin(UNITS.stress(-0.007), -1e18, 1e18, 2, UNITS.stress(0.001),
                          UNITS.stress_unit)
-        self.epsU = spin(-0.02, -1, 1, 5, 0.002)
+        self.epsU = spin(-0.0035, -1, 0, 5, 0.0005)
+
+        self._e_label = QLabel("Modulus E")
+        self._fy_label = QLabel("Yield strength fy")
+        self._fu_label = QLabel("Ultimate strength fu")
+
         form.addRow("Name", self.name)
-        form.addRow("Type", self.kind)
-        form.addRow("E", self.E)
-        form.addRow("ν", self.nu)
+        form.addRow("Material", self.category)
+        form.addRow("OpenSees model", self.kind)
+        form.addRow("Compressive strength f'c", self.fc)
+        form.addRow(self._e_label, self._e_row)
+        form.addRow("Poisson's ratio ν", self.nu)
+        form.addRow("Shear modulus G (auto)", self.G_display)
         form.addRow("Density ρ", self.rho)
-        form.addRow("fy", self.fy)
-        form.addRow("Hardening b", self.b)
-        form.addRow("fc", self.fc)
-        form.addRow("εc0", self.epsc0)
-        form.addRow("f'cu", self.fpcu)
-        form.addRow("εU", self.epsU)
+        form.addRow(self._fy_label, self.fy)
+        form.addRow(self._fu_label, self.fu)
+        form.addRow("Hardening ratio b", self.b)
+        form.addRow("Ultimate strain εsu", self.eps_su)
+        form.addRow("Tensile cracking fcr", self.ft)
+        form.addRow("Peak strain εc0", self.epsc0)
+        form.addRow("Crushing strength f'cu", self.fpcu)
+        form.addRow("Ultimate strain εU", self.epsU)
         right.addLayout(form)
+
+        # CSA S6-19 Section 17 Aluminum alloy & HAZ properties box
+        from .aluminum_design import ALUMINUM_ALLOYS
+        self._aluminum_alloys = ALUMINUM_ALLOYS
+        self.aluminum_box = QGroupBox("CSA S6-19 Section 17 Aluminum Alloy & HAZ Properties")
+        al_lay = QVBoxLayout(self.aluminum_box)
+        al_lay.setContentsMargins(8, 8, 8, 8)
+        al_lay.setSpacing(5)
+        al_preset_row = QHBoxLayout()
+        self.al_preset = QComboBox()
+        self.al_preset.addItem("Custom / Manual", None)
+        for aname, aspec in self._aluminum_alloys.items():
+            self.al_preset.addItem(f"{aname}  (Fy={aspec.Fy:.0f}, Fu={aspec.Fu:.0f} MPa)", aspec)
+        al_apply_btn = QPushButton("Apply Alloy")
+        al_apply_btn.clicked.connect(self._apply_aluminum_preset)
+        al_preset_row.addWidget(self.al_preset, 1)
+        al_preset_row.addWidget(al_apply_btn)
+        al_lay.addLayout(al_preset_row)
+
+        al_grid = QGridLayout()
+        self.al_fwy = spin(UNITS.stress(0.105), 0, 1e18, 2, UNITS.stress(0.005),
+                           UNITS.stress_unit)
+        self.al_fwu = spin(UNITS.stress(0.165), 0, 1e18, 2, UNITS.stress(0.005),
+                           UNITS.stress_unit)
+        self.al_heat_treated = QCheckBox(
+            "Heat-treated alloy (α = 0.2 unwelded; non-heat-treated α = 0.4)"
+        )
+        self.al_heat_treated.setChecked(True)
+        al_grid.addWidget(QLabel("Welded HAZ Fwy"), 0, 0)
+        al_grid.addWidget(self.al_fwy, 0, 1)
+        al_grid.addWidget(QLabel("Welded HAZ Fwu"), 0, 2)
+        al_grid.addWidget(self.al_fwu, 0, 3)
+        al_lay.addLayout(al_grid)
+        al_lay.addWidget(self.al_heat_treated)
+        right.addWidget(self.aluminum_box)
+        self.aluminum_box.setVisible(False)
+
+        # CSA S6-19 Section 9 Timber properties box
+        from .timber_design import list_timber_presets
+        self._timber_presets = list_timber_presets()
+        self.timber_box = QGroupBox("CSA S6-19 Section 9 Timber Properties")
+        t_lay = QVBoxLayout(self.timber_box)
+        t_lay.setContentsMargins(8, 8, 8, 8)
+        t_lay.setSpacing(5)
+        preset_row = QHBoxLayout()
+        self.timber_preset = QComboBox()
+        self.timber_preset.addItem("Custom / Manual", None)
+        for lbl, spec in self._timber_presets:
+            self.timber_preset.addItem(lbl, spec)
+        apply_preset_btn = QPushButton("Apply Preset")
+        apply_preset_btn.clicked.connect(self._apply_timber_preset)
+        preset_row.addWidget(self.timber_preset, 1)
+        preset_row.addWidget(apply_preset_btn)
+        t_lay.addLayout(preset_row)
+
+        t_grid = QGridLayout()
+        self.t_fb = spin(15.8, 0.1, 200.0, 2, 0.5, "MPa")
+        self.t_fb_neg = spin(15.8, 0.1, 200.0, 2, 0.5, "MPa")
+        self.t_fv = spin(1.5, 0.1, 50.0, 2, 0.1, "MPa")
+        self.t_fc = spin(11.0, 0.1, 200.0, 2, 0.5, "MPa")
+        self.t_fcp = spin(7.0, 0.1, 100.0, 2, 0.5, "MPa")
+        self.t_ft = spin(7.0, 0.1, 200.0, 2, 0.5, "MPa")
+        self.t_E05 = spin(8000.0, 500.0, 50000.0, 0, 500.0, "MPa")
+        t_grid.addWidget(QLabel("fb (+)"), 0, 0); t_grid.addWidget(self.t_fb, 0, 1)
+        t_grid.addWidget(QLabel("fb (-)"), 0, 2); t_grid.addWidget(self.t_fb_neg, 0, 3)
+        t_grid.addWidget(QLabel("fv (shear)"), 1, 0); t_grid.addWidget(self.t_fv, 1, 1)
+        t_grid.addWidget(QLabel("fc (∥ grain)"), 1, 2); t_grid.addWidget(self.t_fc, 1, 3)
+        t_grid.addWidget(QLabel("fcp (⊥ bearing)"), 2, 0); t_grid.addWidget(self.t_fcp, 2, 1)
+        t_grid.addWidget(QLabel("ft (∥ tension)"), 2, 2); t_grid.addWidget(self.t_ft, 2, 3)
+        t_grid.addWidget(QLabel("E05 (stability)"), 3, 0); t_grid.addWidget(self.t_E05, 3, 1)
+        t_lay.addLayout(t_grid)
+        t_lay.addWidget(hint("Tables 9.16–9.20 specified strengths (dry, standard term). "
+                             "OpenSees uses linear-elastic E50 with G = 0.065·E50 (Cl. 9.5.1, 9.7.4)."))
+        right.addWidget(self.timber_box)
+        self.timber_box.setVisible(False)
+
         right.addStretch(1)
         right.addWidget(hint(f"Display units: {UNITS.force_name}, {UNITS.length_name}, "
                              f"tonne. Model values are stored in kN, mm, tonne. "
@@ -838,11 +967,15 @@ class MaterialDialog(BaseDialog):
 
         for w in (self.name,):
             w.textChanged.connect(self._store)
-        for w in (self.E, self.nu, self.rho, self.fy, self.b, self.fc, self.epsc0,
-                  self.fpcu, self.epsU, self.kind):
-            w.valueChanged.connect(self._store) if hasattr(w, "valueChanged") else None
-        self.kind.currentIndexChanged.connect(self._store)
-        self.kind.currentIndexChanged.connect(self._sync_fields)
+        for w in (self.E, self.nu, self.rho, self.fy, self.fu, self.b, self.eps_su,
+                  self.fc, self.ft, self.epsc0, self.fpcu, self.epsU,
+                  self.al_fwy, self.al_fwu,
+                  self.t_fb, self.t_fb_neg, self.t_fv,
+                  self.t_fc, self.t_fcp, self.t_ft, self.t_E05):
+            w.valueChanged.connect(self._store)
+        self.al_heat_treated.toggled.connect(self._store)
+        self.category.currentIndexChanged.connect(self._category_changed)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
 
         self._reload()
         self.buttons("Save")
@@ -856,58 +989,264 @@ class MaterialDialog(BaseDialog):
         if self.materials:
             self.list.setCurrentRow(0)
 
+    def _populate_kind_combo(self, cat: str, selected_kind: str) -> None:
+        allowed = CATEGORY_OPENSEES_KINDS.get(cat, MATERIAL_KINDS)
+        self.kind.blockSignals(True)
+        self.kind.clear()
+        self.kind.addItems(allowed)
+        if selected_kind in allowed:
+            self.kind.setCurrentText(selected_kind)
+        else:
+            self.kind.setCurrentIndex(0)
+        self.kind.blockSignals(False)
+
     def _select(self, row: int) -> None:
         keys = list(self.materials)
         if 0 <= row < len(keys):
             self.current = self.materials[keys[row]]
             m = self.current
-            for w in (self.name,):
-                w.blockSignals(True)
+            cat = m.effective_category()
+            self.name.blockSignals(True)
             self.name.setText(m.name)
             self.name.blockSignals(False)
-            self.kind.blockSignals(True)
-            self.kind.setCurrentText(m.kind)
-            self.kind.blockSignals(False)
-            for w, v in ((self.E, UNITS.stress(m.E)), (self.nu, m.nu),
-                         (self.rho, UNITS.density(m.rho)),
-                         (self.fy, UNITS.stress(m.fy)), (self.b, m.b),
-                         (self.fc, UNITS.stress(m.fc)),
-                         (self.epsc0, m.epsc0), (self.fpcu, UNITS.stress(m.fpcu)),
-                         (self.epsU, m.epsU)):
-                w.blockSignals(True); w.setValue(v); w.blockSignals(False)
+            self.category.blockSignals(True)
+            self.category.setCurrentText(cat)
+            self.category.blockSignals(False)
+            self._populate_kind_combo(cat, m.kind)
+            for w, v in (
+                (self.E, UNITS.stress(m.E)),
+                (self.nu, m.nu),
+                (self.rho, UNITS.density(m.rho)),
+                (self.fy, UNITS.stress(m.fy)),
+                (self.fu, UNITS.stress(m.fu)),
+                (self.b, m.b),
+                (self.eps_su, m.eps_su),
+                (self.fc, UNITS.stress(abs(m.fc))),
+                (self.ft, UNITS.stress(m.ft)),
+                (self.epsc0, m.epsc0),
+                (self.fpcu, UNITS.stress(m.fpcu)),
+                (self.epsU, m.epsU),
+                (self.al_fwy, UNITS.stress(m.fwy)),
+                (self.al_fwu, UNITS.stress(m.fwu)),
+                (self.t_fb, m.fb * 1000.0),
+                (self.t_fb_neg, m.fb_neg * 1000.0),
+                (self.t_fv, m.fv * 1000.0),
+                (self.t_fc, m.fc_par * 1000.0),
+                (self.t_fcp, m.fcp * 1000.0),
+                (self.t_ft, m.ft_par * 1000.0),
+                (self.t_E05, m.E05 * 1000.0),
+            ):
+                w.blockSignals(True)
+                w.setValue(v)
+                w.blockSignals(False)
+            self.al_heat_treated.blockSignals(True)
+            self.al_heat_treated.setChecked(bool(m.heat_treated))
+            self.al_heat_treated.blockSignals(False)
+            self._sync_aluminum_preset_combo(m)
+            self._sync_timber_preset_combo(m)
             self._sync_fields()
+            self._update_auto_g()
+
+    def _sync_aluminum_preset_combo(self, m: Material) -> None:
+        self.al_preset.blockSignals(True)
+        matched = 0
+        for idx in range(1, self.al_preset.count()):
+            sp = self.al_preset.itemData(idx)
+            if sp is not None and sp.name == m.alloy:
+                matched = idx
+                break
+        self.al_preset.setCurrentIndex(matched)
+        self.al_preset.blockSignals(False)
+
+    def _sync_timber_preset_combo(self, m: Material) -> None:
+        self.timber_preset.blockSignals(True)
+        matched = 0
+        for idx in range(1, self.timber_preset.count()):
+            sp = self.timber_preset.itemData(idx)
+            if (sp is not None and sp.timber_type == m.timber_type
+                    and sp.category == m.timber_category
+                    and sp.species == m.timber_species
+                    and sp.grade == m.timber_grade):
+                matched = idx
+                break
+        self.timber_preset.setCurrentIndex(matched)
+        self.timber_preset.blockSignals(False)
+
+    def _category_changed(self, *_args) -> None:
+        if self.current is None:
+            return
+        cat = self.category.currentText()
+        if cat != self.current.effective_category():
+            apply_material_template(self.current, cat, rename=False)
+            self._select(self.list.currentRow())
+            return
+        self._store()
+        self._sync_fields()
+        self._update_auto_g()
+
+    def _kind_changed(self, *_args) -> None:
+        self._store()
+        self._sync_fields()
+        self._update_auto_g()
+
+    def _calc_concrete_ec(self) -> None:
+        fc_mpa = max(abs(UNITS.stress_base(self.fc.value())) * 1000.0, 1.0)
+        ec_kn_mm2 = 4500.0 * math.sqrt(fc_mpa) * 1e-3
+        fcr_kn_mm2 = 0.4 * math.sqrt(fc_mpa) * 1e-3
+        self.E.setValue(UNITS.stress(ec_kn_mm2))
+        self.ft.setValue(UNITS.stress(fcr_kn_mm2))
+
+    def _apply_aluminum_preset(self) -> None:
+        if not self.current:
+            return
+        spec = self.al_preset.currentData()
+        if spec is None:
+            return
+        m = self.current
+        m.category = "Aluminum"
+        m.alloy = spec.name
+        m.E = 70.0
+        m.nu = 0.33
+        m.rho = 2.70e-9
+        m.fy = spec.Fy * 1e-3
+        m.fu = spec.Fu * 1e-3
+        m.fwy = spec.Fwy * 1e-3
+        m.fwu = spec.Fwu * 1e-3
+        m.heat_treated = bool(spec.heat_treated)
+        m.name = f"Aluminum {spec.name.split(' (')[0]}"
+        self._select(self.list.currentRow())
+        row = self.list.currentRow()
+        if row >= 0:
+            self.list.item(row).setText(f"{m.tag}   {m.name}")
+
+    def _apply_timber_preset(self) -> None:
+        if not self.current:
+            return
+        spec = self.timber_preset.currentData()
+        if spec is None:
+            return
+        from .timber_design import apply_timber_spec_to_material
+        apply_timber_spec_to_material(self.current, spec)
+        self.current.name = f"Timber ({spec.species} {spec.grade})"
+        self._select(self.list.currentRow())
+        row = self.list.currentRow()
+        if row >= 0:
+            self.list.item(row).setText(f"{self.current.tag}   {self.current.name}")
+
+    def _update_auto_g(self) -> None:
+        cat = self.category.currentText()
+        e_base = UNITS.stress_base(self.E.value())
+        if cat == "Timber":
+            g_base = 0.065 * e_base
+            formula = "0.065·E50"
+        else:
+            nu = self.nu.value()
+            g_base = e_base / (2.0 * (1.0 + nu)) if (1.0 + nu) > 1e-9 else 0.0
+            formula = "E / 2(1+ν)"
+        self.G_display.setText(f"{UNITS.stress(g_base):,.2f} {UNITS.stress_unit}   ({formula})")
 
     def _sync_fields(self) -> None:
+        cat = self.category.currentText()
         k = self.kind.currentText()
-        for w in (self.fy, self.b):
-            w.setEnabled(k in ("ElasticPP", "Steel02"))
-        for w in (self.fc, self.epsc0, self.fpcu, self.epsU):
-            w.setEnabled(k == "Concrete02")
+
+        is_steel = (cat == "Steel")
+        is_conc = (cat == "Concrete")
+        is_alum = (cat == "Aluminum")
+        is_timber = (cat == "Timber")
+        is_rebar = (cat == "Rebar")
+        is_metal = is_steel or is_alum or is_rebar
+
+        if is_conc:
+            self._e_label.setText("Modulus Ec")
+        elif is_timber:
+            self._e_label.setText("Modulus E50")
+        elif is_rebar:
+            self._e_label.setText("Modulus Es")
+        else:
+            self._e_label.setText("Modulus E")
+
+        if is_alum:
+            self._fy_label.setText("Yield strength Fy")
+            self._fu_label.setText("Ultimate strength Fu")
+        else:
+            self._fy_label.setText("Yield strength fy")
+            self._fu_label.setText("Ultimate strength fu")
+
+        self._auto_ec_btn.setVisible(is_conc)
+
+        f = self._form
+        f.setRowVisible(self.kind, not is_timber)
+        f.setRowVisible(self.fc, is_conc)
+        f.setRowVisible(self._e_row, True)
+        f.setRowVisible(self.nu, not is_timber)
+        f.setRowVisible(self.G_display, True)
+        f.setRowVisible(self.rho, True)
+        f.setRowVisible(self.fy, is_metal)
+        f.setRowVisible(self.fu, is_metal)
+        f.setRowVisible(self.b, is_metal and k == "Steel02")
+        f.setRowVisible(self.eps_su, is_rebar)
+        f.setRowVisible(self.ft, is_conc)
+        f.setRowVisible(self.epsc0, is_conc and k == "Concrete02")
+        f.setRowVisible(self.fpcu, is_conc and k == "Concrete02")
+        f.setRowVisible(self.epsU, is_conc and k == "Concrete02")
+
+        self.aluminum_box.setVisible(is_alum)
+        self.timber_box.setVisible(is_timber)
 
     def _store(self, *args) -> None:
         if not self.current:
             return
         m = self.current
+        cat = self.category.currentText()
         m.name = self.name.text() or "Material"
-        m.kind = self.kind.currentText()
+        m.category = cat
+        m.kind = self.kind.currentText() or CATEGORY_OPENSEES_KINDS.get(cat, ("Elastic",))[0]
         m.E = UNITS.stress_base(self.E.value())
         m.nu = self.nu.value()
         m.rho = UNITS.density_base(self.rho.value())
-        m.fy = UNITS.stress_base(self.fy.value())
-        m.b = self.b.value()
-        m.fc = UNITS.stress_base(self.fc.value())
-        m.epsc0 = self.epsc0.value()
-        m.fpcu = UNITS.stress_base(self.fpcu.value())
-        m.epsU = self.epsU.value()
+        if cat in ("Steel", "Aluminum", "Rebar"):
+            m.fy = UNITS.stress_base(self.fy.value())
+            m.fu = UNITS.stress_base(self.fu.value())
+            m.b = self.b.value()
+        if cat == "Rebar":
+            m.eps_su = self.eps_su.value()
+        if cat == "Concrete":
+            m.fc = UNITS.stress_base(self.fc.value())
+            m.ft = UNITS.stress_base(self.ft.value())
+            m.epsc0 = self.epsc0.value()
+            m.fpcu = UNITS.stress_base(self.fpcu.value())
+            m.epsU = self.epsU.value()
+        if cat == "Aluminum":
+            m.fwy = UNITS.stress_base(self.al_fwy.value())
+            m.fwu = UNITS.stress_base(self.al_fwu.value())
+            m.heat_treated = bool(self.al_heat_treated.isChecked())
+        if cat == "Timber":
+            m.kind = "Timber"
+            m.fb = self.t_fb.value() * 1e-3
+            m.fb_neg = self.t_fb_neg.value() * 1e-3
+            m.fv = self.t_fv.value() * 1e-3
+            m.fc_par = self.t_fc.value() * 1e-3
+            m.fcp = self.t_fcp.value() * 1e-3
+            m.ft_par = self.t_ft.value() * 1e-3
+            m.ftn = m.ft_par
+            m.E05 = self.t_E05.value() * 1e-3
+        self._update_auto_g()
         row = self.list.currentRow()
         if row >= 0:
             self.list.item(row).setText(f"{m.tag}   {m.name}")
 
-    def _add(self) -> None:
+    def _add_template(self, category: str) -> None:
         tag = max(self.materials, default=0) + 1
-        self.materials[tag] = Material(tag, f"Material {tag}")
+        m = create_material_template(tag, category)
+        self.materials[tag] = m
         self._reload()
         self.list.setCurrentRow(len(self.materials) - 1)
+
+    def _add(self) -> None:
+        self._add_template("Steel")
+
+    def _add_timber(self) -> None:
+        self._add_template("Timber")
 
     def _remove(self) -> None:
         row = self.list.currentRow()
@@ -924,13 +1263,49 @@ class MaterialDialog(BaseDialog):
             self.list.setCurrentRow(min(row, len(self.materials) - 1))
 
 
+def _section_properties_text(s: Optional[Section]) -> str:
+    """Format unit-aware engineering section properties for preview panels."""
+    if s is None:
+        return "No section selected"
+    source = (f"{s.catalog} {s.designation}" if s.is_standard
+              else ("User value" if s.shape == "User" else f"Custom ({SHAPE_LABELS.get(s.shape, s.shape)})"))
+    ry = math.sqrt(s.Iy / s.A) if s.A > 1e-9 and s.Iy > 0 else 0.0
+    rz = math.sqrt(s.Iz / s.A) if s.A > 1e-9 and s.Iz > 0 else 0.0
+    if s.shape in ("Circle", "Pipe", "Hexagon", "Octagon", "HollowDodecagon"):
+        half_z = 0.5 * max(s.d, 1e-6)
+        half_y = half_z
+    else:
+        half_z = 0.5 * max(s.h, 1e-6)
+        half_y = 0.5 * max(s.b, 1e-6)
+    sy_mm3 = s.Iy / half_z if s.shape != "User" and half_z > 1e-6 else 0.0
+    sz_mm3 = s.Iz / half_y if s.shape != "User" and half_y > 1e-6 else 0.0
+
+    lines = [
+        f"A    = {fmt(UNITS.area(s.A), 2)} {UNITS.area_unit}",
+        f"mass = {fmt(s.mass_per_length, 2)} kg/m",
+        f"Iy   = {fmt(UNITS.inertia(s.Iy), 2)} {UNITS.inertia_unit}   (ry = {fmt(UNITS.length(ry), 2)} {UNITS.length_unit})",
+        f"Iz   = {fmt(UNITS.inertia(s.Iz), 2)} {UNITS.inertia_unit}   (rz = {fmt(UNITS.length(rz), 2)} {UNITS.length_unit})",
+        f"J    = {fmt(UNITS.inertia(s.J), 2)} {UNITS.inertia_unit}",
+    ]
+    if sy_mm3 > 0 or sz_mm3 > 0:
+        lines.append(f"Sy   = {fmt(sy_mm3, 1)} mm³   Sz = {fmt(sz_mm3, 1)} mm³")
+    if s.shape == "HollowDodecagon" and s.d > 0 and s.t > 0:
+        c_rad = s.d / (2.0 * math.cos(math.pi / 12.0))
+        sec_mod = s.Iy / c_rad if c_rad > 0 else 0.0
+        b_over_t = math.tan(math.pi / 12.0) * max(s.d - 2.0 * s.t, 0.0) / s.t
+        lines.append(f"c    = {fmt(UNITS.length(c_rad), 2)} {UNITS.length_unit}   "
+                     f"S = {fmt(sec_mod, 1)} mm³   b'/t = {b_over_t:.2f}")
+    lines.append(f"Source: {source}")
+    return "\n".join(lines)
+
+
 class SectionPreview(QWidget):
-    """Small scalable drawing of a section outline."""
+    """Scalable Midas-style dimensioned drawing of a section cross-section."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.section: Optional[Section] = None
-        self.setMinimumSize(270, 210)
+        self.setMinimumSize(270, 220)
 
     def set_section(self, section: Optional[Section]) -> None:
         self.section = section
@@ -952,6 +1327,8 @@ class SectionPreview(QWidget):
         outer, inner = sec.outline()
         all_pts = list(outer) + list(inner or [])
         if len(all_pts) < 3:
+            p.setPen(QPen(QColor(theme.MUTED)))
+            p.drawText(self.rect(), Qt.AlignCenter, "User-defined properties")
             p.end()
             return
         ys = [pt[0] for pt in all_pts]
@@ -959,166 +1336,277 @@ class SectionPreview(QWidget):
         y0, y1, z0, z1 = min(ys), max(ys), min(zs), max(zs)
         w = max(y1 - y0, 1e-6)
         h = max(z1 - z0, 1e-6)
-        scale = min((self.width() - 46) / w, (self.height() - 46) / h)
+        pad_l, pad_r, pad_t, pad_b = 54, 34, 34, 32
+        avail_w = max(self.width() - pad_l - pad_r, 20)
+        avail_h = max(self.height() - pad_t - pad_b, 20)
+        scale = min(avail_w / w, avail_h / h)
         cy, cz = (y0 + y1) / 2.0, (z0 + z1) / 2.0
+        cx_px = pad_l + avail_w / 2.0
+        cz_px = pad_t + avail_h / 2.0
+
+        def pt_px(y: float, z: float) -> QPointF:
+            return QPointF(cx_px + (y - cy) * scale, cz_px - (z - cz) * scale)
 
         def mapped(points):
-            return QPolygonF([QPointF(self.width() / 2.0 + (y - cy) * scale,
-                                      self.height() / 2.0 - (z - cz) * scale)
-                              for y, z in points])
+            return QPolygonF([pt_px(y, z) for y, z in points])
 
-        origin = QPointF(self.width() / 2.0 - cy * scale,
-                         self.height() / 2.0 + cz * scale)
+        # Centroidal axes (local y horizontal, local z vertical)
+        origin = pt_px(0.0, 0.0)
         p.setPen(QPen(QColor(theme.ACCENT), 1.0, Qt.DashLine))
-        p.drawLine(QPointF(origin.x(), 12),
-                   QPointF(origin.x(), self.height() - 12))
-        p.drawLine(QPointF(12, origin.y()),
-                   QPointF(self.width() - 12, origin.y()))
+        p.drawLine(QPointF(origin.x(), 14), QPointF(origin.x(), self.height() - 22))
+        p.drawLine(QPointF(16, origin.y()), QPointF(self.width() - 16, origin.y()))
+        p.setFont(QFont("Segoe UI", 8, QFont.Bold))
+        p.drawText(QPointF(self.width() - 14, origin.y() - 3), "y")
+        p.drawText(QPointF(origin.x() + 4, 22), "z")
+
+        # Cross-section fill & outline
         p.setBrush(QBrush(QColor("#dcebf9")))
         p.setPen(QPen(QColor(theme.ACCENT_DARK), 1.6))
         p.drawPolygon(mapped(outer))
         if inner:
             p.setBrush(QBrush(QColor("#f8fbfe")))
             p.drawPolygon(mapped(inner))
+
+        # Dimension callouts
+        top_l = pt_px(y0, z1)
+        top_r = pt_px(y1, z1)
+        bot_l = pt_px(y0, z0)
+        dim_pen = QPen(QColor("#4a627a"), 1.0)
+        p.setPen(dim_pen)
+        p.setFont(QFont("Segoe UI", 8))
+
+        u_len = UNITS.length_unit
+        if sec.shape != "User":
+            if sec.shape in ("Circle", "Pipe", "Hexagon", "Octagon", "HollowDodecagon"):
+                d_txt = f"D={fmt(UNITS.length(sec.d), 2)} {u_len}"
+                y_dim = max(top_l.y() - 12, 14)
+                p.drawLine(QPointF(top_l.x(), y_dim), QPointF(top_r.x(), y_dim))
+                p.drawLine(QPointF(top_l.x(), y_dim - 3), QPointF(top_l.x(), y_dim + 3))
+                p.drawLine(QPointF(top_r.x(), y_dim - 3), QPointF(top_r.x(), y_dim + 3))
+                p.drawText(QRectF(top_l.x() - 30, y_dim - 15, (top_r.x() - top_l.x()) + 60, 14),
+                           Qt.AlignCenter, d_txt)
+            else:
+                b_txt = f"b={fmt(UNITS.length(sec.b), 2)}"
+                h_txt = f"h={fmt(UNITS.length(sec.h), 2)}"
+                y_dim = max(top_l.y() - 12, 14)
+                p.drawLine(QPointF(top_l.x(), y_dim), QPointF(top_r.x(), y_dim))
+                p.drawLine(QPointF(top_l.x(), y_dim - 3), QPointF(top_l.x(), y_dim + 3))
+                p.drawLine(QPointF(top_r.x(), y_dim - 3), QPointF(top_r.x(), y_dim + 3))
+                p.drawText(QRectF(top_l.x() - 25, y_dim - 15, (top_r.x() - top_l.x()) + 50, 14),
+                           Qt.AlignCenter, b_txt)
+                x_dim = max(top_l.x() - 12, 34)
+                p.drawLine(QPointF(x_dim, top_l.y()), QPointF(x_dim, bot_l.y()))
+                p.drawLine(QPointF(x_dim - 3, top_l.y()), QPointF(x_dim + 3, top_l.y()))
+                p.drawLine(QPointF(x_dim - 3, bot_l.y()), QPointF(x_dim + 3, bot_l.y()))
+                p.drawText(QRectF(2, (top_l.y() + bot_l.y()) / 2.0 - 8, x_dim - 4, 16),
+                           Qt.AlignRight | Qt.AlignVCenter, h_txt)
+
+            # Secondary thickness callout in bottom-right corner
+            sec_note = ""
+            if sec.shape in ("I-Shape", "T-Shape"):
+                sec_note = f"tw={fmt(UNITS.length(sec.tw), 3)}  tf={fmt(UNITS.length(sec.tf), 3)} {u_len}"
+            elif sec.shape in ("Box", "Pipe", "HollowDodecagon", "L-Shape"):
+                sec_note = f"t={fmt(UNITS.length(sec.t), 3)} {u_len}"
+            if sec_note:
+                p.drawText(QRectF(8, self.height() - 34, self.width() - 16, 14),
+                           Qt.AlignCenter, sec_note)
+
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(QColor(theme.MUTED)))
         p.setFont(QFont("Segoe UI", 8))
-        p.drawText(QRectF(8, self.height() - 22, self.width() - 16, 18),
+        p.drawText(QRectF(8, self.height() - 19, self.width() - 16, 16),
                    Qt.AlignCenter, sec.name or sec.designation or sec.shape)
         p.end()
 
 
-class SectionDialog(BaseDialog):
-    def __init__(self, project: Project, parent=None,
-                 select_tag: Optional[int] = None) -> None:
-        super().__init__("Section Library", parent, 1040)
-        self.project = project
-        self.sections: Dict[int, Section] = copy.deepcopy(project.sections)
-        self.current: Optional[Section] = None
+CUSTOM_PARAMETRIC_SHAPES: Tuple[Tuple[str, str], ...] = (
+    ("I-Shape", "I / H-Section (W / I)"),
+    ("Box", "Rectangular HSS / Box"),
+    ("Pipe", "Round HSS / Pipe"),
+    ("Rectangle", "Solid Rectangle"),
+    ("Circle", "Solid Circle"),
+    ("T-Shape", "Tee Section (T)"),
+    ("L-Shape", "Angle Section (L)"),
+    ("HollowDodecagon", "Hollow Dodecagon (12-sided pole)"),
+    ("Hexagon", "Solid Hexagon"),
+    ("Octagon", "Solid Octagon"),
+)
+
+
+class SectionEditorDialog(BaseDialog):
+    """Midas Civil-style Add / Modify Section popup with Standard DB, Custom, and Value tabs."""
+
+    def __init__(self, section: Optional[Section] = None, next_tag: int = 1,
+                 mode: str = "add",
+                 on_apply: Optional[Callable[[Section], int]] = None,
+                 parent=None) -> None:
+        title = "Add Section" if mode == "add" else "Modify Section"
+        super().__init__(title, parent, 860)
+        self.mode = mode
+        self._on_apply = on_apply
         self._loading = False
+        self._custom_name_edited = (mode == "modify")
         self._kind = "i"
         self._entries: List[tuple] = []
         self._entry_by_name: Dict[str, tuple] = {}
         self._shown: Dict[str, float] = {}
-        if not self.sections:
-            s = Section(1, "Section 1", "I-Shape",
-                        b=300.0, h=600.0, d=600.0, t=12.0, tw=10.0, tf=15.0)
-            s.compute()
-            self.sections[1] = s
-        self.resize(1180, 760)
 
-        row = QHBoxLayout()
-        left = QVBoxLayout()
-        title = QLabel("Sections in model")
-        title.setStyleSheet(f"font-weight:600; color:{theme.ACCENT_DARK};")
-        left.addWidget(title)
-        self.list = QListWidget()
-        self.list.setMinimumWidth(235)
-        self.list.currentRowChanged.connect(self._select)
-        left.addWidget(self.list, 1)
-        b = QHBoxLayout()
-        dup = QPushButton("Duplicate")
-        dup.clicked.connect(self._duplicate)
-        rem = QPushButton("Delete")
-        rem.clicked.connect(self._remove)
-        b.addWidget(dup); b.addWidget(rem)
-        left.addLayout(b)
-        left.addWidget(hint("Standard sections keep the published area and inertias. "
-                            "Custom shapes compute properties from their dimensions."))
-        row.addLayout(left, 0)
+        if section is not None:
+            self.current = copy.deepcopy(section)
+        else:
+            self.current = Section(next_tag, "W610x82", "I-Shape",
+                                   b=178.0, h=599.0, d=599.0, tw=10.0, tf=12.8)
+            self.current.compute()
 
-        right = QVBoxLayout()
-        form = QFormLayout()
-        self.name = QLineEdit()
-        form.addRow("Name", self.name)
-        right.addLayout(form)
+        self.resize(900, 580)
 
+        # Header row: ID + Section Name
+        hdr = QHBoxLayout()
+        self.id_label = QLabel(f"ID: {self.current.tag}")
+        self.id_label.setStyleSheet(
+            f"font-weight: 600; color: {theme.ACCENT_DARK}; padding: 2px 8px;"
+            f"background: #eef4fa; border: 1px solid {theme.BORDER}; border-radius: 3px;"
+        )
+        self.name = QLineEdit(self.current.name)
+        self.name.setPlaceholderText("Section name")
+        hdr.addWidget(self.id_label)
+        hdr.addWidget(QLabel("Section Name:"))
+        hdr.addWidget(self.name, 1)
+        self.body.addLayout(hdr)
+
+        # Main split: Left = Tabs (Standard DB / Custom / Value), Right = Preview + Properties
+        split = QHBoxLayout()
         self.tabs = QTabWidget()
         self._build_standard_tab()
         self._build_custom_tab()
-        right.addWidget(self.tabs, 1)
+        self._build_value_tab()
+        split.addWidget(self.tabs, 3)
 
-        add_row = QHBoxLayout()
-        add_row.addStretch(1)
-        self.add_button = QPushButton("Add")
-        self.add_button.setToolTip("Add the section in the editor to the model list")
-        self.add_button.setEnabled(False)
-        self.add_button.clicked.connect(self._add)
-        add_row.addWidget(self.add_button)
-        right.addLayout(add_row)
-
-        bottom = QHBoxLayout()
+        right = QVBoxLayout()
+        right.addWidget(title_label("Section Preview & Properties"))
         self.preview = SectionPreview()
-        bottom.addWidget(self.preview, 1)
-        pbox = QVBoxLayout()
+        self.preview.setMinimumSize(290, 230)
+        right.addWidget(self.preview, 1)
         self.props = QLabel()
         self.props.setStyleSheet(
             f"background:#f4f8fc; border:1px solid {theme.BORDER}; border-radius:4px;"
-            "padding:8px; font-family: Consolas;")
+            "padding:8px; font-family: Consolas; font-size: 11px;"
+        )
         self.props.setAlignment(Qt.AlignTop)
-        pbox.addWidget(self.props, 1)
-        pbox.addWidget(hint("A, Iy, Iz and J are used by the solver. "
-                            "Mass assumes steel density 7.85 t/m³."))
-        bottom.addLayout(pbox, 2)
-        right.addLayout(bottom, 0)
-        row.addLayout(right, 1)
-        self.body.addLayout(row)
+        self.props.setWordWrap(True)
+        right.addWidget(self.props, 1)
+        right.addWidget(hint("A, Iy, Iz and J are passed to the OpenSees solver. "
+                             "Unit mass assumes steel density 7.85 t/m³."))
+        split.addLayout(right, 2)
+        self.body.addLayout(split, 1)
 
-        self.name.textChanged.connect(self._name_changed)
-        self._fill_families()
-        self._populate_standard()
-        self._reload(select_tag=select_tag)
-        self.buttons("Save")
+        # Footer buttons (Midas Civil style: Apply + OK + Cancel in Add mode)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
+        if mode == "add" and on_apply is not None:
+            self.apply_btn = QPushButton("Apply")
+            self.apply_btn.setToolTip("Add this section and keep the window open to add another")
+            self.apply_btn.clicked.connect(self._apply_and_continue)
+            btn_row.addWidget(self.apply_btn)
+        else:
+            self.apply_btn = None
+        self.ok_btn = QPushButton("OK")
+        self.ok_btn.setDefault(True)
+        self.ok_btn.clicked.connect(self.accept)
+        btn_row.addWidget(self.ok_btn)
+        self.body.addLayout(btn_row)
 
-    # ------------------------------------------------------------------ setup
+        self.name.textEdited.connect(self._name_edited)
+        self.tabs.currentChanged.connect(self._tab_changed)
+
+        self._load_section(self.current, initial=(section is None))
+
+    # ------------------------------------------------------------ tab builders
     def _build_standard_tab(self) -> None:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
+
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
         self.db = QComboBox()
         for key, (label, _families) in steelsections.DATABASES.items():
             self.db.addItem(label, key)
         self.family = QComboBox()
+        self.std_section = QComboBox()
+        self.std_section.setEditable(True)
+        self.std_section.setInsertPolicy(QComboBox.NoInsert)
+        self.std_section.setMaxVisibleItems(18)
+        self.std_section.lineEdit().setPlaceholderText(
+            "Select or type designation (e.g. W310x39, W12X26, HSS203x152x9.5)"
+        )
+        completer = self.std_section.completer()
+        if completer is not None:
+            completer.setFilterMode(Qt.MatchContains)
+            completer.setCaseSensitivity(Qt.CaseInsensitive)
+            completer.setCompletionMode(QCompleter.PopupCompletion)
+
         form.addRow("Database", self.db)
-        form.addRow("Family", self.family)
+        form.addRow("Section Type", self.family)
+        form.addRow("Standard Section", self.std_section)
         lay.addLayout(form)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search designation, e.g. W12X26 or W310x39")
-        lay.addWidget(self.search)
-        self.standard_table = QTableWidget(0, 9)
-        self.standard_table.setHorizontalHeaderLabels(
-            ["Designation", "d / H (mm)", "b / B (mm)", "tw / t (mm)",
-             "tf (mm)", "A (mm²)", "Ix (mm⁴)", "Iy (mm⁴)", "J (mm⁴)"])
-        self.standard_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.standard_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.standard_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.standard_table.setAlternatingRowColors(True)
-        self.standard_table.verticalHeader().setVisible(False)
-        self.standard_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.standard_table.horizontalHeader().setStretchLastSection(True)
-        for column, width in enumerate((148, 72, 72, 72, 58, 92, 105, 105, 90)):
-            self.standard_table.setColumnWidth(column, width)
-        self.standard_table.itemSelectionChanged.connect(self._standard_selected)
-        lay.addWidget(self.standard_table, 1)
+
         self.standard_count = QLabel()
-        self.standard_count.setStyleSheet(f"color:{theme.MUTED};")
+        self.standard_count.setStyleSheet(f"color:{theme.MUTED}; font-size: 11px;")
         lay.addWidget(self.standard_count)
+
+        # Read-only relevant dimensions box (shows only dimensions relevant to selected family)
+        self.std_dims_group = QGroupBox("Standard Section Dimensions")
+        self._std_dims_form = QFormLayout(self.std_dims_group)
+        self._std_dims_form.setLabelAlignment(Qt.AlignRight)
+        self._std_dim_rows: Dict[str, Tuple[QLabel, QLineEdit]] = {}
+        for key, lbl_text in (
+            ("d", "Depth d"),
+            ("bf", "Flange width bf"),
+            ("tw", "Web thickness tw"),
+            ("tf", "Flange thickness tf"),
+            ("t", "Wall thickness t"),
+        ):
+            lbl = QLabel(lbl_text)
+            val = QLineEdit()
+            val.setReadOnly(True)
+            val.setStyleSheet(f"background: #f3f5f8; color: {theme.MUTED};")
+            self._std_dims_form.addRow(lbl, val)
+            self._std_dim_rows[key] = (lbl, val)
+        lay.addWidget(self.std_dims_group)
+
+        lay.addWidget(hint(
+            "Select a standard database (AISC / CISC) and section type (W, HP, S, M, HSS, Pipe), "
+            "then pick an industry designation from the dropdown (or type to filter). "
+            "Published area and moments of inertia are preserved."
+        ))
+        lay.addStretch(1)
+
         self.db.currentIndexChanged.connect(self._database_changed)
         self.family.currentIndexChanged.connect(self._family_changed)
-        self.search.textChanged.connect(self._filter_standard)
-        self.tabs.addTab(page, "Standard Database")
+        self.std_section.currentIndexChanged.connect(self._standard_combo_changed)
+        self.std_section.currentTextChanged.connect(self._standard_text_changed)
+        self.tabs.addTab(page, "Standard (DB)")
 
     def _build_custom_tab(self) -> None:
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
+
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self._custom_form = form
         self.shape = QComboBox()
-        for shape in SECTION_SHAPES:
-            self.shape.addItem(SHAPE_LABELS.get(shape, shape), shape)
-        form.addRow("Shape", self.shape)
-        self.dodecagon_preset_label = QLabel("Dodecagon preset")
+        for key, label in CUSTOM_PARAMETRIC_SHAPES:
+            self.shape.addItem(label, key)
+        form.addRow("Section Type", self.shape)
+
+        self.dodecagon_preset_label = QLabel("Pole preset")
         self.dodecagon_preset = QComboBox()
         self.dodecagon_preset.addItem("Custom", None)
         for label, d_val, t_val in (
@@ -1129,11 +1617,12 @@ class SectionDialog(BaseDialog):
                 ("160 A/F x 8.0 mm", 160.0, 8.0)):
             self.dodecagon_preset.addItem(label, (d_val, t_val))
         form.addRow(self.dodecagon_preset_label, self.dodecagon_preset)
+
         self._dim_labels: Dict[str, QLabel] = {}
         self._dim_widgets: Dict[str, QDoubleSpinBox] = {}
-        defaults = {"b": 300.0, "h": 600.0, "d": 400.0, "t": 12.0,
+        defaults = {"h": 600.0, "b": 300.0, "d": 400.0, "t": 12.0,
                     "tw": 10.0, "tf": 15.0}
-        for key in ("b", "h", "d", "t", "tw", "tf"):
+        for key in ("h", "b", "d", "t", "tw", "tf"):
             label = QLabel("")
             decimals = 2 if key in ("b", "h", "d") else 4
             widget = spin(UNITS.length(defaults[key]), UNITS.length(0.001),
@@ -1143,45 +1632,53 @@ class SectionDialog(BaseDialog):
             self._dim_labels[key] = label
             self._dim_widgets[key] = widget
             form.addRow(label, widget)
-        self.A = spin(UNITS.area(1000.0), 0.0, UNITS.area(1e14), 3,
-                      UNITS.area(100.0), UNITS.area_unit)
-        self.Iy = spin(0.0, 0.0, UNITS.inertia(1e20), 3,
-                       UNITS.inertia(1e8), UNITS.inertia_unit)
-        self.Iz = spin(0.0, 0.0, UNITS.inertia(1e20), 3,
-                       UNITS.inertia(1e8), UNITS.inertia_unit)
-        self.J = spin(0.0, 0.0, UNITS.inertia(1e20), 3,
-                      UNITS.inertia(1e8), UNITS.inertia_unit)
-        for key, text, widget in (("A", "Area A", self.A), ("Iy", "Iy", self.Iy),
-                                  ("Iz", "Iz", self.Iz), ("J", "J", self.J)):
-            label = QLabel(text)
-            form.addRow(label, widget)
-            self._dim_labels[key] = label
-            self._dim_widgets[key] = widget
+
         lay.addLayout(form)
-        lay.addWidget(hint("Choose a shape and enter its dimensions. Hexagon and octagon "
-                           "use the diameter across corners; hollow dodecagon uses the "
-                           "across-flats diameter D and wall thickness t. User-defined "
-                           "properties use A, Iy, Iz and J directly."))
+        lay.addWidget(hint(
+            "Choose a section shape (I/H, HSS Box, HSS Pipe, Rectangle, Circle, T, L, "
+            "Hollow Dodecagon, Hexagon, Octagon) and enter its dimensions. "
+            "Section properties (A, Iy, Iz, J) are calculated automatically."
+        ))
+        lay.addStretch(1)
+
         self.shape.currentIndexChanged.connect(self._shape_changed)
         self.dodecagon_preset.currentIndexChanged.connect(self._dodecagon_preset_changed)
-        for widget in (self.b, self.h, self.d, self.t, self.tw, self.tf,
-                       self.A, self.Iy, self.Iz, self.J):
-            widget.valueChanged.connect(self._store)
-        self.tabs.addTab(page, "Custom Shape")
-        self._sync_custom_fields()
+        for widget in (self.b, self.h, self.d, self.t, self.tw, self.tf):
+            widget.valueChanged.connect(self._store_custom)
+        self.tabs.addTab(page, "Custom (User)")
 
-    # --------------------------------------------------------------- database
-    def _database_changed(self, *_args) -> None:
-        if self._loading:
-            return
-        self._fill_families()
-        self._populate_standard()
-        if self.standard_table.rowCount():
-            self._loading = True
-            self.standard_table.selectRow(0)
-            self._loading = False
-            self._standard_selected()
+    def _build_value_tab(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
 
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self.A = spin(UNITS.area(10000.0), 0.0, UNITS.area(1e14), 3,
+                      UNITS.area(100.0), UNITS.area_unit)
+        self.Iy = spin(UNITS.inertia(5e8), 0.0, UNITS.inertia(1e20), 3,
+                       UNITS.inertia(1e7), UNITS.inertia_unit)
+        self.Iz = spin(UNITS.inertia(5e7), 0.0, UNITS.inertia(1e20), 3,
+                       UNITS.inertia(1e7), UNITS.inertia_unit)
+        self.J = spin(UNITS.inertia(1e6), 0.0, UNITS.inertia(1e20), 3,
+                      UNITS.inertia(1e6), UNITS.inertia_unit)
+        form.addRow("Area A", self.A)
+        form.addRow("Strong-axis inertia Iy", self.Iy)
+        form.addRow("Weak-axis inertia Iz", self.Iz)
+        form.addRow("Torsional constant J", self.J)
+        lay.addLayout(form)
+        lay.addWidget(hint(
+            "Enter section stiffness properties directly (Midas Value tab). "
+            "A, Iy, Iz and J are passed directly to OpenSees without recomputation."
+        ))
+        lay.addStretch(1)
+
+        for widget in (self.A, self.Iy, self.Iz, self.J):
+            widget.valueChanged.connect(self._store_value)
+        self.tabs.addTab(page, "Value (General)")
+
+    # ------------------------------------------------------------ standard DB
     def _fill_families(self, preferred: str = "") -> None:
         key = self.db.currentData() or "AISC"
         _label, families = steelsections.DATABASES[key]
@@ -1194,62 +1691,86 @@ class SectionDialog(BaseDialog):
         self.family.setCurrentIndex(index if index >= 0 else 0)
         self.family.blockSignals(False)
 
-    def _family_changed(self, *_args) -> None:
-        if self._loading:
-            return
-        self._populate_standard()
-        if self.standard_table.rowCount():
-            self._loading = True
-            self.standard_table.selectRow(0)
-            self._loading = False
-            self._standard_selected()
-
-    def _populate_standard(self) -> None:
+    def _populate_standard(self, preferred_designation: str = "") -> None:
         key = self.db.currentData() or "AISC"
         family = self.family.currentData() or "W"
         kind, entries = steelsections.get_sections(key, family)
         self._kind = kind
         self._entries = list(entries)
         self._entry_by_name = {e[0]: e for e in self._entries}
-        self.standard_table.setRowCount(0)
-        self.standard_table.setRowCount(len(entries))
-        for row, item in enumerate(entries):
-            if kind == "i":
-                name, depth, width, tw, tf, area, ix, iy, j = item
-                values = [name, depth, width, tw, tf, area, ix, iy, j]
-            elif kind == "rhs":
-                name, depth, width, t, area, ix, iy, j = item
-                values = [name, depth, width, t, "", area, ix, iy, j]
-            else:
-                name, diameter, t, area, i, j = item
-                values = [name, diameter, "", t, "", area, i, i, j]
-            for column, value in enumerate(values):
-                if column == 0:
-                    cell = QTableWidgetItem(str(value))
-                elif value == "":
-                    cell = QTableWidgetItem("")
-                    cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                else:
-                    cell = QTableWidgetItem(f"{float(value):.6g}")
-                    cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.standard_table.setItem(row, column, cell)
-        self.standard_count.setText(f"{len(entries)} sections · {key} {family}")
-        self._filter_standard(self.search.text())
+        self.std_section.blockSignals(True)
+        self.std_section.clear()
+        for entry in entries:
+            self.std_section.addItem(entry[0], entry[0])
+        if preferred_designation:
+            idx = self.std_section.findText(preferred_designation)
+            self.std_section.setCurrentIndex(idx if idx >= 0 else 0)
+        elif self.std_section.count() > 0:
+            self.std_section.setCurrentIndex(0)
+        self.std_section.blockSignals(False)
+        self.standard_count.setText(
+            f"{len(entries)} standard sections · {key} · {steelsections.FAMILY_LABELS.get(family, family)}"
+        )
 
-    def _filter_standard(self, text: str) -> None:
-        needle = text.strip().lower()
-        for row in range(self.standard_table.rowCount()):
-            item = self.standard_table.item(row, 0)
-            self.standard_table.setRowHidden(
-                row, bool(needle) and (item is None or needle not in item.text().lower()))
-
-    def _standard_selected(self) -> None:
+    def _database_changed(self, *_args) -> None:
         if self._loading:
             return
-        row = self.standard_table.currentRow()
-        item = self.standard_table.item(row, 0) if row >= 0 else None
-        if item is not None:
-            self._apply_standard(item.text())
+        self._fill_families()
+        self._populate_standard()
+        if self.std_section.count() > 0:
+            self._apply_standard(self.std_section.currentText())
+
+    def _family_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        self._populate_standard()
+        if self.std_section.count() > 0:
+            self._apply_standard(self.std_section.currentText())
+
+    def _standard_combo_changed(self, _index: int) -> None:
+        if self._loading:
+            return
+        self._apply_standard(self.std_section.currentText())
+
+    def _standard_text_changed(self, text: str) -> None:
+        if self._loading:
+            return
+        if text in self._entry_by_name:
+            self._apply_standard(text)
+
+    def _update_std_dims_display(self) -> None:
+        s = self.current
+        u_len = UNITS.length_unit
+        show_mm = (UNITS.length_name != "mm")
+
+        def _fmt_dim(mm_val: float, dec: int = 2) -> str:
+            disp = f"{fmt(UNITS.length(mm_val), dec)} {u_len}"
+            return f"{disp}  ({mm_val:.1f} mm)" if show_mm else disp
+
+        f = self._std_dims_form
+        if self._kind == "i":
+            self._std_dim_rows["d"][0].setText("Depth d")
+            self._std_dim_rows["bf"][0].setText("Flange width bf")
+            self._std_dim_rows["d"][1].setText(_fmt_dim(s.h, 2))
+            self._std_dim_rows["bf"][1].setText(_fmt_dim(s.b, 2))
+            self._std_dim_rows["tw"][1].setText(_fmt_dim(s.tw, 4))
+            self._std_dim_rows["tf"][1].setText(_fmt_dim(s.tf, 4))
+            for k, vis in (("d", True), ("bf", True), ("tw", True), ("tf", True), ("t", False)):
+                f.setRowVisible(self._std_dim_rows[k][1], vis)
+        elif self._kind == "rhs":
+            self._std_dim_rows["d"][0].setText("Depth H")
+            self._std_dim_rows["bf"][0].setText("Width B")
+            self._std_dim_rows["d"][1].setText(_fmt_dim(s.h, 2))
+            self._std_dim_rows["bf"][1].setText(_fmt_dim(s.b, 2))
+            self._std_dim_rows["t"][1].setText(_fmt_dim(s.t, 4))
+            for k, vis in (("d", True), ("bf", True), ("tw", False), ("tf", False), ("t", True)):
+                f.setRowVisible(self._std_dim_rows[k][1], vis)
+        else:
+            self._std_dim_rows["d"][0].setText("Outside diameter OD")
+            self._std_dim_rows["d"][1].setText(_fmt_dim(s.d, 2))
+            self._std_dim_rows["t"][1].setText(_fmt_dim(s.t, 4))
+            for k, vis in (("d", True), ("bf", False), ("tw", False), ("tf", False), ("t", True)):
+                f.setRowVisible(self._std_dim_rows[k][1], vis)
 
     def _apply_standard(self, name: str) -> None:
         entry = self._entry_by_name.get(name)
@@ -1280,19 +1801,68 @@ class SectionDialog(BaseDialog):
         s.designation = name
         s.family = family
         s.cy = s.cz = 0.0
-        s.name = name
+        s.outline_outer = []
+        s.outline_inner = []
+        if not self._custom_name_edited:
+            s.name = name
+            self.name.blockSignals(True)
+            self.name.setText(s.name)
+            self.name.blockSignals(False)
         self._loading = True
-        self.name.setText(s.name)
-        self.shape.setCurrentIndex(max(0, self.shape.findData(s.shape)))
+        idx = self.shape.findData(s.shape)
+        if idx >= 0:
+            self.shape.setCurrentIndex(idx)
         self._set_custom_values(s)
+        self._sync_custom_fields()
         self._loading = False
+        self._update_std_dims_display()
         self._update_props()
 
-    # ---------------------------------------------------------------- custom
+    # ------------------------------------------------------------ custom shape
+    def _ensure_shape_defaults(self, shape: str) -> None:
+        """Ensure required dimensions for *shape* have realistic positive values."""
+        s = self.current
+        if s is None:
+            return
+        defaults = {"b": 300.0, "h": 500.0, "d": 400.0, "t": 12.0, "tw": 10.0, "tf": 15.0}
+        used = {
+            "Rectangle": ("b", "h"),
+            "Circle": ("d",),
+            "Hexagon": ("d",),
+            "Octagon": ("d",),
+            "Box": ("b", "h", "t"),
+            "Pipe": ("d", "t"),
+            "HollowDodecagon": ("d", "t"),
+            "I-Shape": ("b", "h", "tw", "tf"),
+            "L-Shape": ("b", "h", "t"),
+            "T-Shape": ("b", "h", "tw", "tf"),
+        }.get(shape, ())
+        changed = False
+        for key in used:
+            if getattr(s, key, 0.0) <= 0.5:
+                setattr(s, key, defaults[key])
+                changed = True
+        if shape in ("Box", "Pipe", "HollowDodecagon"):
+            lim = 0.45 * (min(s.b, s.h) if shape == "Box" else s.d)
+            if s.t >= lim and lim > 1.0:
+                s.t = max(round(lim * 0.25, 1), 1.0)
+                changed = True
+        if changed:
+            self._loading = True
+            self._set_custom_values(s)
+            self._loading = False
+
     def _shape_changed(self, *_args) -> None:
         self._sync_custom_fields()
         if not self._loading:
-            self._store()
+            shape = self.shape.currentData() or "I-Shape"
+            self._ensure_shape_defaults(shape)
+            if not self._custom_name_edited:
+                self.current.name = SHAPE_LABELS.get(shape, shape)
+                self.name.blockSignals(True)
+                self.name.setText(self.current.name)
+                self.name.blockSignals(False)
+            self._store_custom()
 
     def _sync_custom_fields(self) -> None:
         shape = self.shape.currentData() or "I-Shape"
@@ -1307,36 +1877,26 @@ class SectionDialog(BaseDialog):
             "I-Shape": {"b", "h", "tw", "tf"},
             "L-Shape": {"b", "h", "t"},
             "T-Shape": {"b", "h", "tw", "tf"},
-            "User": set(),
         }.get(shape, {"b", "h"})
         labels = {
             "Rectangle": {"b": "Width b", "h": "Depth h"},
             "Circle": {"d": "Diameter d"},
             "Hexagon": {"d": "Diameter across corners d"},
             "Octagon": {"d": "Diameter across corners d"},
-            "Box": {"b": "Width b", "h": "Depth h", "t": "Wall t"},
-            "Pipe": {"d": "Outside diameter d", "t": "Wall t"},
+            "Box": {"h": "Depth H", "b": "Width B", "t": "Wall thickness t"},
+            "Pipe": {"d": "Outside diameter D", "t": "Wall thickness t"},
             "HollowDodecagon": {"d": "Across-flats diameter D", "t": "Wall thickness t"},
-            "I-Shape": {"b": "Flange width b", "h": "Depth h",
-                        "tw": "Web tw", "tf": "Flange tf"},
-            "L-Shape": {"b": "Leg b", "h": "Leg h", "t": "Thickness t"},
-            "T-Shape": {"b": "Flange width b", "h": "Depth h",
-                        "tw": "Web tw", "tf": "Flange tf"},
+            "I-Shape": {"h": "Depth h", "b": "Flange width b",
+                        "tw": "Web thickness tw", "tf": "Flange thickness tf"},
+            "L-Shape": {"h": "Leg h", "b": "Leg b", "t": "Thickness t"},
+            "T-Shape": {"h": "Depth h", "b": "Flange width b",
+                        "tw": "Web thickness tw", "tf": "Flange thickness tf"},
         }.get(shape, {})
-        for key in ("b", "h", "d", "t", "tw", "tf"):
-            label = self._dim_labels[key]
-            widget = self._dim_widgets[key]
-            label.setText(labels.get(key, key))
-            visible = key in used
-            label.setVisible(visible)
-            widget.setVisible(visible)
-        user = shape == "User"
-        for key in ("A", "Iy", "Iz", "J"):
-            self._dim_labels[key].setVisible(user)
-            self._dim_widgets[key].setVisible(user)
-        is_dodec = shape == "HollowDodecagon"
-        self.dodecagon_preset_label.setVisible(is_dodec)
-        self.dodecagon_preset.setVisible(is_dodec)
+        f = self._custom_form
+        for key in ("h", "b", "d", "t", "tw", "tf"):
+            self._dim_labels[key].setText(labels.get(key, key))
+            f.setRowVisible(self._dim_widgets[key], key in used)
+        f.setRowVisible(self.dodecagon_preset, shape == "HollowDodecagon")
 
     def _dodecagon_preset_changed(self, *_args) -> None:
         if self._loading or self.current is None:
@@ -1349,12 +1909,13 @@ class SectionDialog(BaseDialog):
         self.d.setValue(UNITS.length(d_val))
         self.t.setValue(UNITS.length(t_val))
         preset_text = self.dodecagon_preset.currentText()
-        if (not self.current.name or self.current.name.startswith("Section")
-                or "A/F" in self.current.name or "dodecagon" in self.current.name.lower()):
+        if not self._custom_name_edited or "A/F" in self.current.name or "dodec" in self.current.name.lower():
             self.current.name = f"Dodec {preset_text}"
+            self.name.blockSignals(True)
             self.name.setText(self.current.name)
+            self.name.blockSignals(False)
         self._loading = False
-        self._store()
+        self._store_custom()
 
     def _set_custom_values(self, s: Section) -> None:
         for key, widget, value in (
@@ -1379,129 +1940,268 @@ class SectionDialog(BaseDialog):
                             "Iz": self.Iz.value(), "J": self.J.value()})
 
     def _changed(self, key: str) -> bool:
-        widget = self._dim_widgets[key]
+        widget = (self._dim_widgets[key] if key in self._dim_widgets
+                  else getattr(self, key))
         return abs(widget.value() - self._shown.get(key, widget.value())) > 1e-12
 
-    def _store(self, *_args) -> None:
+    def _store_custom(self, *_args) -> None:
         if self._loading or self.current is None:
             return
         if self.tabs.currentIndex() != 1:
             return
         s = self.current
-        was_standard = s.is_standard
-        old_name = s.name
         s.shape = self.shape.currentData() or "I-Shape"
-        if was_standard and old_name == s.designation:
-            s.name = SHAPE_LABELS.get(s.shape, s.shape)
-            self.name.blockSignals(True)
-            self.name.setText(s.name)
-            self.name.blockSignals(False)
-        if s.shape == "User":
-            if self._changed("A"):
-                s.A = UNITS.area_base(self.A.value())
-            if self._changed("Iy"):
-                s.Iy = UNITS.inertia_base(self.Iy.value())
-            if self._changed("Iz"):
-                s.Iz = UNITS.inertia_base(self.Iz.value())
-            if self._changed("J"):
-                s.J = UNITS.inertia_base(self.J.value())
-            s.cy = s.cz = 0.0
-        else:
-            for key, attr in (("b", "b"), ("h", "h"), ("d", "d"),
-                              ("t", "t"), ("tw", "tw"), ("tf", "tf")):
-                if self._changed(key):
-                    setattr(s, attr, UNITS.length_base(self._dim_widgets[key].value()))
-            s.compute()
+        for key in ("b", "h", "d", "t", "tw", "tf"):
+            if self._changed(key):
+                setattr(s, key, UNITS.length_base(self._dim_widgets[key].value()))
+        s.outline_outer = []
+        s.outline_inner = []
+        s.compute()
+        s.catalog = "Custom"
+        s.designation = ""
+        s.family = ""
+        self._loading = True
+        for widget, value, conv in ((self.A, s.A, UNITS.area),
+                                    (self.Iy, s.Iy, UNITS.inertia),
+                                    (self.Iz, s.Iz, UNITS.inertia),
+                                    (self.J, s.J, UNITS.inertia)):
+            widget.setValue(conv(value))
+        self._loading = False
+        self._remember_shown()
+        self._update_props()
+
+    def _store_value(self, *_args) -> None:
+        if self._loading or self.current is None:
+            return
+        if self.tabs.currentIndex() != 2:
+            return
+        s = self.current
+        s.shape = "User"
+        s.A = UNITS.area_base(self.A.value())
+        s.Iy = UNITS.inertia_base(self.Iy.value())
+        s.Iz = UNITS.inertia_base(self.Iz.value())
+        s.J = UNITS.inertia_base(self.J.value())
+        s.cy = s.cz = 0.0
         s.catalog = "Custom"
         s.designation = ""
         s.family = ""
         self._remember_shown()
         self._update_props()
 
-    def _name_changed(self, text: str) -> None:
+    def _tab_changed(self, idx: int) -> None:
         if self._loading or self.current is None:
             return
+        if idx == 0:
+            if self.std_section.count() > 0:
+                self._apply_standard(self.std_section.currentText())
+        elif idx == 1:
+            if not self._custom_name_edited:
+                shape = self.shape.currentData() or "I-Shape"
+                self.current.name = SHAPE_LABELS.get(shape, shape)
+                self.name.blockSignals(True)
+                self.name.setText(self.current.name)
+                self.name.blockSignals(False)
+            self._store_custom()
+        elif idx == 2:
+            if not self._custom_name_edited:
+                self.current.name = f"User Section {self.current.tag}"
+                self.name.blockSignals(True)
+                self.name.setText(self.current.name)
+                self.name.blockSignals(False)
+            self._store_value()
+
+    def _name_edited(self, text: str) -> None:
+        if self._loading or self.current is None:
+            return
+        self._custom_name_edited = True
         self.current.name = text.strip() or "Section"
         self._update_props()
 
-    # ----------------------------------------------------------------- common
-    def _reload(self, select_tag: Optional[int] = None) -> None:
-        row = self.list.currentRow()
-        keys = list(self.sections)
-        self.list.blockSignals(True)
-        self.list.clear()
-        for s in self.sections.values():
-            item = QListWidgetItem(f"{s.tag}   {s.name}")
-            item.setToolTip(f"{s.shape} · {s.catalog}"
-                            + (f" · {s.designation}" if s.designation else ""))
-            self.list.addItem(item)
-        if not self.sections:
-            self.list.blockSignals(False)
-            self.current = None
-            self._update_props()
-            return
-        if select_tag is not None and select_tag in keys:
-            target = keys.index(select_tag)
-        else:
-            target = row if 0 <= row < len(keys) else 0
-        self.list.setCurrentRow(target)
-        self.list.blockSignals(False)
-        self._select(target)
-
-    def _select(self, row: int) -> None:
-        keys = list(self.sections)
-        if not (0 <= row < len(keys)):
-            return
+    def _load_section(self, s: Section, initial: bool = False) -> None:
         self._loading = True
-        self.current = copy.deepcopy(self.sections[keys[row]])
-        s = self.current
-        self.name.blockSignals(True)
+        self.id_label.setText(f"ID: {s.tag}")
         self.name.setText(s.name)
-        self.name.blockSignals(False)
+        if initial:
+            self.db.setCurrentIndex(max(0, self.db.findData("CISC")))
+            self._fill_families("W")
+            self._populate_standard("W610x82")
+            self.tabs.setCurrentIndex(0)
+            self._loading = False
+            self._apply_standard(self.std_section.currentText())
+            return
+
         if s.is_standard:
             database = "CISC" if s.catalog.upper().startswith("CISC") else "AISC"
-            index = self.db.findData(database)
-            self.db.blockSignals(True)
-            self.db.setCurrentIndex(index if index >= 0 else 0)
-            self.db.blockSignals(False)
+            self.db.setCurrentIndex(max(0, self.db.findData(database)))
             family = s.family or ("W" if s.shape == "I-Shape"
                                   else "HSS Rect" if s.shape == "Box" else "HSS Rnd")
             self._fill_families(family)
-            self._populate_standard()
+            self._populate_standard(s.designation)
             self.tabs.setCurrentIndex(0)
-            row2 = self._find_designation(s.designation)
-            if row2 >= 0:
-                self.standard_table.blockSignals(True)
-                self.standard_table.selectRow(row2)
-                self.standard_table.blockSignals(False)
-                self.standard_table.scrollToItem(self.standard_table.item(row2, 0))
             idx = self.shape.findData(s.shape)
-            self.shape.blockSignals(True)
             self.shape.setCurrentIndex(idx if idx >= 0 else 0)
-            self.shape.blockSignals(False)
+            self._set_custom_values(s)
+            self._sync_custom_fields()
+            self._update_std_dims_display()
+        elif s.shape == "User":
+            self._fill_families("W")
+            self._populate_standard()
+            self.tabs.setCurrentIndex(2)
             self._set_custom_values(s)
             self._sync_custom_fields()
         else:
+            self._fill_families("W")
+            self._populate_standard()
             self.tabs.setCurrentIndex(1)
             idx = self.shape.findData(s.shape)
-            self.shape.blockSignals(True)
             self.shape.setCurrentIndex(idx if idx >= 0 else 0)
-            self.shape.blockSignals(False)
             self._set_custom_values(s)
             self._sync_custom_fields()
         self._loading = False
         self._update_props()
 
-    def _find_designation(self, designation: str) -> int:
-        for row in range(self.standard_table.rowCount()):
-            item = self.standard_table.item(row, 0)
-            if item is not None and item.text() == designation:
-                return row
-        return -1
+    def _update_props(self) -> None:
+        self.props.setText(_section_properties_text(self.current))
+        self.preview.set_section(self.current)
 
-    def _unique_name(self, name: str) -> str:
+    def _apply_and_continue(self) -> None:
+        if self._on_apply is None or self.current is None:
+            return
+        next_tag = self._on_apply(copy.deepcopy(self.current))
+        self.current = copy.deepcopy(self.current)
+        self.current.tag = next_tag
+        self.id_label.setText(f"ID: {next_tag}")
+        self._custom_name_edited = False
+
+    def result_section(self) -> Section:
+        s = copy.deepcopy(self.current)
+        s.name = self.name.text().strip() or s.name or f"Section {s.tag}"
+        return s
+
+
+class SectionDialog(BaseDialog):
+    """Midas Civil-style Section Properties manager showing current sections + Add/Modify popup."""
+
+    def __init__(self, project: Project, parent=None,
+                 select_tag: Optional[int] = None) -> None:
+        super().__init__("Section Properties", parent, 860)
+        self.project = project
+        self.sections: Dict[int, Section] = copy.deepcopy(project.sections)
+        self.current: Optional[Section] = None
+        self._editor: Optional[SectionEditorDialog] = None
+        if not self.sections:
+            s = Section(1, "Section 1", "I-Shape",
+                        b=300.0, h=600.0, d=600.0, t=12.0, tw=10.0, tf=15.0)
+            s.compute()
+            self.sections[1] = s
+        self.resize(900, 540)
+
+        split = QHBoxLayout()
+
+        # Left: table of sections currently in the model
+        left = QVBoxLayout()
+        left.addWidget(title_label("Sections in Model"))
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["ID", "Name", "Shape", "Source", f"Area ({UNITS.area_unit})"])
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for col, w in enumerate((46, 155, 105, 115, 95)):
+            self.table.setColumnWidth(col, w)
+        self.table.itemSelectionChanged.connect(self._select_row)
+        self.table.cellDoubleClicked.connect(lambda _r, _c: self.open_modify_dialog())
+        left.addWidget(self.table, 1)
+
+        btn_bar = QHBoxLayout()
+        self.add_button = QPushButton("Add...")
+        self.add_button.setToolTip("Open the Add Section dialog (Standard DB, Custom, or Value)")
+        self.add_button.clicked.connect(self.open_add_dialog)
+        self.modify_button = QPushButton("Modify...")
+        self.modify_button.setToolTip("Edit the selected section")
+        self.modify_button.clicked.connect(self.open_modify_dialog)
+        self.dup_button = QPushButton("Copy")
+        self.dup_button.setToolTip("Duplicate the selected section")
+        self.dup_button.clicked.connect(self._duplicate)
+        self.del_button = QPushButton("Delete")
+        self.del_button.setToolTip("Delete the selected section")
+        self.del_button.clicked.connect(self._remove)
+        btn_bar.addWidget(self.add_button)
+        btn_bar.addWidget(self.modify_button)
+        btn_bar.addWidget(self.dup_button)
+        btn_bar.addWidget(self.del_button)
+        btn_bar.addStretch(1)
+        left.addLayout(btn_bar)
+        split.addLayout(left, 3)
+
+        # Right: live preview + properties of the selected section
+        right = QVBoxLayout()
+        right.addWidget(title_label("Selected Section Preview"))
+        self.preview = SectionPreview()
+        self.preview.setMinimumSize(270, 220)
+        right.addWidget(self.preview, 1)
+        self.props = QLabel()
+        self.props.setStyleSheet(
+            f"background:#f4f8fc; border:1px solid {theme.BORDER}; border-radius:4px;"
+            "padding:8px; font-family: Consolas; font-size: 11px;"
+        )
+        self.props.setAlignment(Qt.AlignTop)
+        self.props.setWordWrap(True)
+        right.addWidget(self.props, 1)
+        right.addWidget(hint("Double-click a section or click Modify... to edit it. "
+                             "Click Add... to create a Standard, Custom, or Value section."))
+        split.addLayout(right, 2)
+
+        self.body.addLayout(split, 1)
+        self._reload(select_tag=select_tag)
+        self.buttons("Save", "Cancel")
+
+    def _reload(self, select_tag: Optional[int] = None) -> None:
+        prev_tag = self.current.tag if self.current is not None else None
+        keys = list(self.sections)
+        self.table.blockSignals(True)
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(keys))
+        for row, tag in enumerate(keys):
+            s = self.sections[tag]
+            src = (f"{s.catalog} {s.designation}" if s.is_standard
+                   else ("Value" if s.shape == "User" else "Custom"))
+            vals = [str(s.tag), s.name, SHAPE_LABELS.get(s.shape, s.shape),
+                    src, fmt(UNITS.area(s.A), 2)]
+            for col, text in enumerate(vals):
+                item = QTableWidgetItem(text)
+                if col in (0, 4):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if col == 0:
+                    item.setData(Qt.UserRole, tag)
+                self.table.setItem(row, col, item)
+        target_tag = select_tag if (select_tag in self.sections) else prev_tag
+        target_row = keys.index(target_tag) if target_tag in keys else (0 if keys else -1)
+        if target_row >= 0:
+            self.table.selectRow(target_row)
+        self.table.blockSignals(False)
+        self._select_row()
+
+    def _select_row(self) -> None:
+        row = self.table.currentRow()
+        keys = list(self.sections)
+        if 0 <= row < len(keys):
+            self.current = self.sections[keys[row]]
+        else:
+            self.current = None
+        has_sel = self.current is not None
+        self.modify_button.setEnabled(has_sel)
+        self.dup_button.setEnabled(has_sel)
+        self.del_button.setEnabled(has_sel and len(self.sections) > 1)
+        self.props.setText(_section_properties_text(self.current))
+        self.preview.set_section(self.current)
+
+    def _unique_name(self, name: str, exclude_tag: Optional[int] = None) -> str:
         base = name.strip() or "Section"
-        existing = {s.name for s in self.sections.values()}
+        existing = {s.name for t, s in self.sections.items() if t != exclude_tag}
         if base not in existing:
             return base
         index = 2
@@ -1509,55 +2209,59 @@ class SectionDialog(BaseDialog):
             index += 1
         return f"{base} {index}"
 
-    def _update_props(self) -> None:
-        s = self.current
-        if s is None:
-            self.props.setText("No section selected")
-            self.preview.set_section(None)
-            self.add_button.setEnabled(False)
-            return
-        self.add_button.setEnabled(True)
-        source = (f"{s.catalog} {s.designation}" if s.is_standard
-                  else "Custom dimensions")
-        extra = ""
-        if s.shape == "HollowDodecagon" and s.d > 0 and s.t > 0:
-            c_rad = s.d / (2.0 * math.cos(math.pi / 12.0))
-            sec_mod = s.Iy / c_rad if c_rad > 0 else 0.0
-            b_over_t = math.tan(math.pi / 12.0) * max(s.d - 2.0 * s.t, 0.0) / s.t
-            extra = (f"\nc  = {fmt(UNITS.length(c_rad), 2)} {UNITS.length_unit}   "
-                     f"S = {fmt(sec_mod, 1)} mm³   b'/t = {b_over_t:.2f}")
-        self.props.setText(
-            f"A  = {fmt(UNITS.area(s.A), 2)} {UNITS.area_unit}\n"
-            f"mass = {fmt(s.mass_per_length, 2)} kg/m\n"
-            f"Iy = {fmt(UNITS.inertia(s.Iy), 2)} {UNITS.inertia_unit}\n"
-            f"Iz = {fmt(UNITS.inertia(s.Iz), 2)} {UNITS.inertia_unit}\n"
-            f"J  = {fmt(UNITS.inertia(s.J), 2)} {UNITS.inertia_unit}{extra}\n"
-            f"Source: {source}")
-        self.preview.set_section(s)
-
-    def _add(self) -> None:
-        if self.current is None:
-            return
+    def _add_from_editor(self, sec: Section) -> int:
         tag = max(self.sections, default=0) + 1
-        s = copy.deepcopy(self.current)
+        s = copy.deepcopy(sec)
         s.tag = tag
         s.name = self._unique_name(s.name)
         self.sections[tag] = s
         self._reload(select_tag=tag)
+        return max(self.sections, default=0) + 1
+
+    def create_add_editor(self) -> SectionEditorDialog:
+        """Instantiate the Add Section popup dialog (useful for interactive and test flows)."""
+        next_tag = max(self.sections, default=0) + 1
+        editor = SectionEditorDialog(
+            section=None,
+            next_tag=next_tag,
+            mode="add",
+            on_apply=self._add_from_editor,
+            parent=self,
+        )
+        self._editor = editor
+        return editor
+
+    def create_modify_editor(self) -> Optional[SectionEditorDialog]:
+        """Instantiate the Modify Section popup dialog for the currently selected section."""
+        if self.current is None:
+            return None
+        editor = SectionEditorDialog(
+            section=self.current,
+            next_tag=self.current.tag,
+            mode="modify",
+            parent=self,
+        )
+        self._editor = editor
+        return editor
+
+    def open_add_dialog(self) -> None:
+        editor = self.create_add_editor()
+        if editor.exec():
+            self._add_from_editor(editor.result_section())
+
+    def open_modify_dialog(self) -> None:
+        editor = self.create_modify_editor()
+        if editor is None:
+            return
+        if editor.exec():
+            updated = editor.result_section()
+            updated.name = self._unique_name(updated.name, exclude_tag=updated.tag)
+            self.sections[updated.tag] = updated
+            self._reload(select_tag=updated.tag)
 
     def start_new(self) -> None:
-        """Prepare a blank custom section for the Add button."""
-        tag = max(self.sections, default=0) + 1
-        s = Section(tag, f"Section {tag}", "Rectangle", b=300.0, h=600.0)
-        s.compute()
-        self.current = s
-        self.name.setText(s.name)
-        self.tabs.setCurrentIndex(1)
-        idx = self.shape.findData("Rectangle")
-        self.shape.setCurrentIndex(idx if idx >= 0 else 0)
-        self._set_custom_values(s)
-        self._sync_custom_fields()
-        self._update_props()
+        """Schedule the Add Section popup to open immediately when the manager opens."""
+        QTimer.singleShot(0, self.open_add_dialog)
 
     def _duplicate(self) -> None:
         if self.current is None:
@@ -1570,17 +2274,17 @@ class SectionDialog(BaseDialog):
         self._reload(select_tag=tag)
 
     def _remove(self) -> None:
-        row = self.list.currentRow()
-        keys = list(self.sections)
-        if 0 <= row < len(keys) and len(self.sections) > 1:
-            used = [e.tag for e in self.project.elements.values() if e.sec == keys[row]]
-            if used:
-                QMessageBox.warning(self, "Section in use",
-                                    f"Section {keys[row]} is used by {len(used)} element(s).")
-                return
-            del self.sections[keys[row]]
-            self.current = None
-            self._reload()
+        if self.current is None or len(self.sections) <= 1:
+            return
+        tag = self.current.tag
+        used = [e.sec for e in self.project.elements.values() if e.sec == tag]
+        if used:
+            QMessageBox.warning(self, "Section in use",
+                                f"Section {tag} is used by {len(used)} element(s).")
+            return
+        del self.sections[tag]
+        self.current = None
+        self._reload()
 
 
 # --------------------------------------------------------------------------- #

@@ -1326,6 +1326,175 @@ p_br.nodal_loads.append(NodalLoad(1, 2, "C", [-50.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
 res_br = sdesign_mod.run_csa_s6_19_check(p_br, sdesign_mod.DesignConfig(combos=["C"], fy_mpa=350.0))
 check("Brace slenderness > 160 fails", 1 if res_br.elements[1].status == "FAIL (Slenderness)" else 0, 1, 0)
 
+# ========================================================================= #
+# CSA S6-19 Section 17 Aluminum, Section 8 Concrete (P-M-M), Section 9 Timber
+# ========================================================================= #
+print("== CSA S6-19 Section 17: Aluminum Design ==")
+from app import aluminum_design as al_mod
+from app import concrete_design as rc_mod
+from app import moment_curvature as mc_mod
+from app import timber_design as tm_mod
+
+# 17.11.2.3 Buckling curve hand-check
+check("Al F_bar(lam<=lam0) = 1.0",
+      al_mod.normalized_buckling_stress(0.25, alpha=0.2, lam0=0.3), 1.0, 1e-9)
+# lam_bar=1.0, alpha=0.2, lam0=0.3 -> beta = (1+0.14+1)/2 = 1.07 -> F_bar = 1.07 - sqrt(1.07^2 - 1) = 0.6893426
+check("Al F_bar(1.0, alpha=0.2, lam0=0.3)",
+      al_mod.normalized_buckling_stress(1.0, alpha=0.2, lam0=0.3), 0.6893426, 1e-4)
+
+# 6061-T6 Aluminum I-Beam simply supported 4 m span with UDL
+p_al = default_project()
+p_al.materials[1] = Material(1, "Aluminum 6061-T6", "Elastic", E=70.0, nu=0.33, rho=2.7e-9, fy=0.240)
+p_al.sections[1] = Section(1, "Al-I250x120", "I-Shape", b=120.0, h=250.0, tw=12.0, tf=20.0)
+p_al.sections[1].compute()
+p_al.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True, True, True, True, False, False])
+p_al.nodes[2] = Node(2, 4000.0, 0.0, 0.0, [False, True, True, True, False, False])
+p_al.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_al.cases["ULS"] = LoadCase("ULS", "Live")
+p_al.elem_loads.append(ElementLoad(1, 1, "ULS", "uniform", "Global Z", -0.025))  # 25 kN/m -> Mmax=50 kNm, Vmax=50 kN
+p_al.combos["ULS1"] = LoadCombination("ULS1", [("ULS", 1.0)])
+
+res_al_unb = al_mod.run_csa_s6_19_aluminum_check(
+    p_al, al_mod.AluminumDesignConfig(combos=["ULS1"], ltb_bracing="auto_bay"))
+res_al_br = al_mod.run_csa_s6_19_aluminum_check(
+    p_al, al_mod.AluminumDesignConfig(combos=["ULS1"], ltb_bracing="continuous"))
+res_al_weld = al_mod.run_csa_s6_19_aluminum_check(
+    p_al, al_mod.AluminumDesignConfig(combos=["ULS1"], ltb_bracing="continuous",
+                                      weld_condition="transverse_interior"))
+r_al_u = res_al_unb.elements[1]
+r_al_b = res_al_br.elements[1]
+r_al_w = res_al_weld.elements[1]
+check("Al 6061-T6 beam midspan My ~ 50 kNm", abs(r_al_b.governing.My_kNm), 50.0, 0.02)
+check("Al 6061-T6 braced is Class 1", 1 if r_al_b.alum_class == "Class 1" else 0, 1, 0)
+check("Al 6061-T6 unbraced LTB Mr < Braced Mr", 1 if r_al_u.Mry_ltb_kNm < r_al_b.Mry_braced_kNm else 0, 1, 0)
+check("Al 6061-T6 welded HAZ reduces Fo to Fwy=105 MPa", r_al_w.fo_mpa, 105.0, 1e-6)
+check("Al 6061-T6 welded D/C > unwelded D/C", 1 if r_al_w.governing.max_dc > r_al_b.governing.max_dc else 0, 1, 0)
+al_html = al_mod.format_aluminum_report_html(r_al_u, res_al_unb.config)
+check("Al HTML report contains Section 17 & 6061-T6",
+      1 if ("Section 17" in al_html and "6061-T6" in al_html) else 0, 1, 0)
+
+print("== CSA S6-19 Section 8: Reinforced Concrete & P-M-M Interaction ==")
+# 1. P-M-M Interaction module tests (rectangular & circular)
+mc_rect = mc_mod.MomentCurvatureInput(
+    section="rectangular", B=400.0, H=600.0, cover=40.0, nx=4, ny=4,
+    db=25.2, dbt=10.0, s=150.0, fc=35.0, fy=400.0)
+pmm_tied = mc_mod.calculate_interaction_diagram(
+    mc_rect, phic=0.75, phis=0.90, confinement_type="tied", theta_steps=16, p_steps=21)
+pmm_spiral = mc_mod.calculate_interaction_diagram(
+    mc_rect, phic=0.75, phis=0.90, confinement_type="spiral", theta_steps=16, p_steps=21)
+check("CSA S6-19 Cl. 8.8.5.6 tied Pr_max = 0.75 Po", pmm_tied.p_r_max / pmm_tied.p_ro, 0.75, 1e-6)
+check("CSA S6-19 Cl. 8.8.5.6 spiral Pr_max = 0.80 Po", pmm_spiral.p_r_max / pmm_spiral.p_ro, 0.80, 1e-6)
+check("P-M-M strong curve non-empty", 1 if len(pmm_tied.pm_strong) > 10 else 0, 1, 0)
+
+# Biaxial check inside & outside interaction surface
+ev_in = mc_mod.evaluate_pmm_capacity(1500.0, 120.0, 80.0, mc_rect, phic=0.75, phis=0.90, confinement_type="tied")
+ev_out = mc_mod.evaluate_pmm_capacity(1500.0, 600.0, 400.0, mc_rect, phic=0.75, phis=0.90, confinement_type="tied")
+check("P-M-M biaxial safe point D/C < 1", 1 if 0.2 < ev_in["pmm_dc"] < 1.0 else 0, 1, 0)
+check("P-M-M biaxial overloaded point D/C > 1", 1 if ev_out["pmm_dc"] > 1.0 else 0, 1, 0)
+
+# Circular column P-M-M symmetry: Mx capacity == My capacity
+mc_circ = mc_mod.MomentCurvatureInput(
+    section="circular", D=600.0, cover=40.0, n_bars=12, db=25.2, dbt=10.0, s=150.0, fc=35.0, fy=400.0)
+ev_c = mc_mod.evaluate_pmm_capacity(1000.0, 150.0, 150.0, mc_circ, phic=0.75, phis=0.90, confinement_type="spiral")
+check("Circular P-M-M Mrx == Mry at Pf=1000 kN", ev_c["Mrx_at_P"], ev_c["Mry_at_P"], 0.01)
+
+# 2. RC Beam flexure & shear hand-check
+# 300x600 beam, f'c=35 MPa, fy=400 MPa, 4x25M bottom (2000 mm^2), 2x20M top (600 mm^2), cover=40, dbt=10
+# d = 600 - 40 - 10 - 12.5 = 537.5 mm; single-reinf approx Mr ~ 0.9*2000*400*(537.5 - a/2) ~ 340 kNm
+mr_pos, c_pos, cd_pos = rc_mod.compute_rc_beam_flexure(
+    300.0, 600.0, 2000.0, 537.5, 600.0, 60.0, 35.0, 400.0, 0.75, 0.90)
+check("RC Beam Mr+ ~ 355 kNm", 1 if 335.0 < mr_pos < 375.0 else 0, 1, 0)
+check("RC Beam c/d < 0.50 ductility", 1 if cd_pos < 0.5 else 0, 1, 0)
+
+# RC Frame with concrete beam (elem 2) + concrete column (elem 1)
+p_rc = default_project()
+p_rc.materials[1] = Material(1, "Concrete C35", "Concrete02", E=30.0, nu=0.2, rho=2.4e-9, fc=0.035)
+p_rc.sections[1] = Section(1, "Col 500x500", "Rectangle", b=500.0, h=500.0)
+p_rc.sections[1].compute()
+p_rc.sections[2] = Section(2, "Beam 350x650", "Rectangle", b=350.0, h=650.0)
+p_rc.sections[2].compute()
+p_rc.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_rc.nodes[2] = Node(2, 0.0, 0.0, 4000.0)
+p_rc.nodes[3] = Node(3, 6000.0, 0.0, 4000.0, [False, True, True, True, False, False])
+p_rc.elements[1] = Element(1, "beam", [1, 2], 1, 1)  # vertical column
+p_rc.elements[2] = Element(2, "beam", [2, 3], 1, 2)  # horizontal beam
+p_rc.cases["ULS"] = LoadCase("ULS", "Live")
+p_rc.nodal_loads.append(NodalLoad(1, 2, "ULS", [40.0, 20.0, -800.0, 0.0, 0.0, 0.0]))
+p_rc.elem_loads.append(ElementLoad(1, 2, "ULS", "uniform", "Global Z", -0.045))
+p_rc.combos["ULS1"] = LoadCombination("ULS1", [("ULS", 1.0)])
+
+res_rc = rc_mod.run_csa_s6_19_concrete_check(
+    p_rc, rc_mod.ConcreteDesignConfig(combos=["ULS1"], fc_mpa=35.0, fy_mpa=400.0, shear_method="general"))
+check("RC Elem 1 auto-detected as Column", 1 if res_rc.elements[1].member_role == "Column" else 0, 1, 0)
+check("RC Elem 2 auto-detected as Beam", 1 if res_rc.elements[2].member_role == "Beam" else 0, 1, 0)
+check("RC Column uses P-M-M interaction", 1 if "P-M" in res_rc.elements[1].governing.governing_clause else 0, 1, 0)
+check("RC Beam shear Vr > 0", 1 if res_rc.elements[2].governing.shear_z.Vr_kN > 100.0 else 0, 1, 0)
+rc_html = rc_mod.format_concrete_report_html(res_rc.elements[1], res_rc.config)
+check("RC HTML report contains Section 8 & P-M-M",
+      1 if ("Section 8" in rc_html and "P-M-M" in rc_html) else 0, 1, 0)
+
+print("== CSA S6-19 Section 9: Timber Material & Design ==")
+# Timber material serialization & G = 0.065 * E50 (Cl. 9.7.4)
+t_mat = Material(3, "Timber D.Fir-L No. 1")
+t_spec = tm_mod.lookup_timber_spec("Sawn Lumber", "Beam and Stringer", "Douglas Fir-Larch", "No. 1")
+tm_mod.apply_timber_spec_to_material(t_mat, t_spec)
+check("Timber material kind == Timber", 1 if t_mat.kind == "Timber" else 0, 1, 0)
+check("Timber G == 0.065 * E50 (Cl. 9.7.4)", t_mat.G, 0.065 * 12.0, 1e-6)
+t_mat_rt = Material.from_dict(t_mat.to_dict())
+check("Timber material JSON round-trip preserves fcp", t_mat_rt.fcp, 0.007, 1e-9)
+
+# Timber beam (200x400 D.Fir-L No. 1, wet service, 4 m span, UDL 20 kN/m)
+p_tm = default_project()
+p_tm.materials[1] = t_mat
+p_tm.sections[1] = Section(1, "Timber 200x400", "Rectangle", b=200.0, h=400.0)
+p_tm.sections[1].compute()
+p_tm.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True, True, True, True, False, False])
+p_tm.nodes[2] = Node(2, 4000.0, 0.0, 0.0, [False, True, True, True, False, False])
+p_tm.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_tm.cases["DL"] = LoadCase("DL", "Dead")
+p_tm.cases["LL"] = LoadCase("LL", "Live")
+p_tm.elem_loads.append(ElementLoad(1, 1, "DL", "uniform", "Global Z", -0.010))
+p_tm.elem_loads.append(ElementLoad(2, 1, "LL", "uniform", "Global Z", -0.015))
+p_tm.combos["DL_ONLY"] = LoadCombination("DL_ONLY", [("DL", 1.2)])
+p_tm.combos["DL_LL"] = LoadCombination("DL_LL", [("DL", 1.2), ("LL", 1.7)])
+
+res_tm = tm_mod.run_csa_s6_19_timber_check(
+    p_tm, tm_mod.TimberDesignConfig(
+        combos=["DL_ONLY", "DL_LL"], service_condition="wet",
+        bearing_length_mm=150.0, bearing_angle_deg=90.0))
+r_tm = res_tm.elements[1]
+# Hand check for 200x400 D.Fir-L No. 1 (b=200 > 89 -> wet KSb=1.0, KSv=1.0, KScp=0.67; Table 9.7 KZb=0.9):
+# At KD=1.0: Vr = 0.9 * 1.5 * (2/3)*80000 * 0.9 * 1e-3 = 64.8 kN
+# Bearing at 90 deg: Rr = 0.8 * (7.0 * 1.0 * 0.67) * (200 * 150) * 1.0 * 1e-3 = 112.56 kN
+check("Timber Beam Vr = 64.8 kN (Cl. 9.7.1)", r_tm.Vrz_kN, 64.8, 0.01)
+check("Timber Beam Bearing Rr = 112.56 kN (Cl. 9.10)", r_tm.Rr_bearing_kN, 112.56, 0.01)
+check("Timber KD auto-detect: DL_ONLY=0.65", tm_mod.detect_kd_for_combo(p_tm, "DL_ONLY"), 0.65, 1e-6)
+check("Timber KD auto-detect: DL_LL=1.00", tm_mod.detect_kd_for_combo(p_tm, "DL_LL"), 1.00, 1e-6)
+check("Timber Beam bearing D/C computed (>0)", 1 if r_tm.end_i.bearing_dc > 0.3 else 0, 1, 0)
+tm_html = tm_mod.format_timber_report_html(r_tm, res_tm.config)
+check("Timber HTML report contains Section 9 & Bearing",
+      1 if ("Section 9" in tm_html and "Bearing" in tm_html) else 0, 1, 0)
+
+# Glulam column check (compression + bending + Cl. 9.7.3 glulam shear)
+p_gl = default_project()
+g_mat = Material(1, "Glulam 24f-EX")
+tm_mod.apply_timber_spec_to_material(
+    g_mat, tm_mod.lookup_timber_spec("Glulam", "Glulam", "Douglas Fir-Larch", "24f-EX"))
+p_gl.materials[1] = g_mat
+p_gl.sections[1] = Section(1, "Glulam 215x304", "Rectangle", b=215.0, h=304.0)
+p_gl.sections[1].compute()
+p_gl.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_gl.nodes[2] = Node(2, 0.0, 0.0, 4000.0, [False, True, False, True, False, True])
+p_gl.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_gl.cases["W"] = LoadCase("W", "Wind")
+p_gl.nodal_loads.append(NodalLoad(1, 2, "W", [15.0, 0.0, -300.0, 0.0, 0.0, 0.0]))
+p_gl.combos["ULS_W"] = LoadCombination("ULS_W", [("W", 1.0)])
+res_gl = tm_mod.run_csa_s6_19_timber_check(
+    p_gl, tm_mod.TimberDesignConfig(combos=["ULS_W"], service_condition="dry"))
+check("Glulam Wind combo KD = 1.15", res_gl.elements[1].KD_gov, 1.15, 1e-6)
+check("Glulam Column compression + bending evaluated",
+      1 if res_gl.elements[1].governing.axial_dc > 0.1 and res_gl.elements[1].governing.bending_dc > 0.1 else 0, 1, 0)
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

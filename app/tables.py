@@ -514,16 +514,18 @@ class TablesDialog(QDialog):
             t = tag(row[0], "Materials")
             if t in materials:
                 errors.append(f"Materials: duplicate tag {t}")
-            m = materials.setdefault(t, Material(t))
+            old = base.materials.get(t)
+            m = materials.setdefault(t, Material.from_dict(old.to_dict()) if old else Material(t))
             m.name = row[1] or f"Material {t}"
-            m.kind = row[2] if row[2] in ("Elastic", "ElasticPP", "Steel02", "Concrete02") else "Elastic"
+            m.kind = row[2] if row[2] in ("Elastic", "ElasticPP", "Steel02", "Concrete02", "Timber") else "Elastic"
             m.E = UNITS.stress_base(num(row[3], f"Material {t} E"))
             m.nu = num(row[4], f"Material {t} Nu", 0.3)
             m.rho = UNITS.density_base(num(row[5], f"Material {t} density"))
             m.fy = UNITS.stress_base(num(row[6], f"Material {t} fy"))
             m.b = num(row[7], f"Material {t} b", 0.01)
         if not materials:
-            materials[1] = Material(1, "Steel", "Elastic", 200.0, 0.3, 7.85e-9)
+            materials[1] = Material(1, "Steel 350W", "Elastic", 200.0, 0.3, 7.85e-9,
+                                    fy=0.350, fu=0.480, category="Steel")
 
         # ---- sections --------------------------------------------------
         sections: Dict[int, Section] = {}

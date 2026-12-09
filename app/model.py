@@ -198,7 +198,15 @@ class Lane:
         )
 
 
-MATERIAL_KINDS = ("Elastic", "ElasticPP", "Steel02", "Concrete02")
+MATERIAL_KINDS = ("Elastic", "ElasticPP", "Steel02", "Concrete02", "Timber")
+MATERIAL_CATEGORIES = ("Steel", "Concrete", "Aluminum", "Timber", "Rebar")
+CATEGORY_OPENSEES_KINDS: Dict[str, Tuple[str, ...]] = {
+    "Steel": ("Elastic", "ElasticPP", "Steel02"),
+    "Concrete": ("Elastic", "Concrete02"),
+    "Aluminum": ("Elastic", "ElasticPP", "Steel02"),
+    "Timber": ("Timber",),
+    "Rebar": ("Steel02", "ElasticPP", "Elastic"),
+}
 
 
 @dataclass
@@ -287,15 +295,59 @@ class Material:
     E: float = 200.0          # kN/mm^2
     nu: float = 0.3
     rho: float = 7.85e-9      # tonne/mm^3
-    fy: float = 0.235         # kN/mm^2
+    fy: float = 0.350         # kN/mm^2
     b: float = 0.01
-    fc: float = 0.030
+    fc: float = 0.035         # kN/mm^2
     epsc0: float = -0.002
-    fpcu: float = -0.006
-    epsU: float = -0.02
+    fpcu: float = -0.007
+    epsU: float = -0.0035
+    timber_type: str = "Sawn Lumber"
+    timber_category: str = "Beam and Stringer"
+    timber_species: str = "Douglas Fir-Larch"
+    timber_grade: str = "No. 1"
+    fb: float = 0.0158        # kN/mm^2 (15.8 MPa)
+    fb_neg: float = 0.0158    # kN/mm^2
+    fv: float = 0.0015        # kN/mm^2
+    fc_par: float = 0.0110    # kN/mm^2
+    fcp: float = 0.0070       # kN/mm^2
+    ft_par: float = 0.0070    # kN/mm^2
+    ftn: float = 0.0070       # kN/mm^2
+    E05: float = 8.0          # kN/mm^2
+    category: str = ""        # "Steel" | "Concrete" | "Aluminum" | "Timber" | "Rebar"
+    fu: float = 0.480         # kN/mm^2 (ultimate tensile strength)
+    ft: float = 0.00237       # kN/mm^2 (concrete tensile/cracking strength fcr)
+    eps_su: float = 0.10      # ultimate strain (Rebar)
+    alloy: str = "6061-T6 (Extrusion)"
+    fwy: float = 0.105        # kN/mm^2 (Aluminum welded HAZ yield)
+    fwu: float = 0.165        # kN/mm^2 (Aluminum welded HAZ ultimate)
+    heat_treated: bool = True
+
+    def effective_category(self) -> str:
+        if self.category in MATERIAL_CATEGORIES:
+            return self.category
+        nm = (self.name or "").lower()
+        if self.kind == "Timber" or any(
+            k in nm for k in ("timber", "wood", "glulam", "lumber", "d.fir", "spruce")
+        ):
+            return "Timber"
+        if self.kind == "Concrete02" or any(
+            k in nm for k in ("conc", "c25", "c30", "c35", "c40", "c45", "c50")
+        ):
+            return "Concrete"
+        if any(k in nm for k in ("rebar", "reinforc", "400w", "400r", "500w")):
+            return "Rebar"
+        if any(k in nm for k in ("alumin", "6061", "6063", "6082", "5083", "5086", "5052", "5456")):
+            return "Aluminum"
+        if 15.0 <= self.E <= 55.0:
+            return "Concrete"
+        if 55.0 < self.E <= 85.0:
+            return "Aluminum"
+        return "Steel"
 
     @property
     def G(self) -> float:
+        if self.kind == "Timber" or self.effective_category() == "Timber":
+            return 0.065 * self.E
         return self.E / (2.0 * (1.0 + self.nu))
 
     def to_dict(self) -> dict:
@@ -308,6 +360,90 @@ class Material:
             if hasattr(m, k) and k != "tag":
                 setattr(m, k, v)
         return m
+
+
+def apply_material_template(m: Material, category: str,
+                            rename: bool = False) -> Material:
+    """Populate *m* in base units (kN, mm, tonne) with defaults for *category*."""
+    cat = category if category in MATERIAL_CATEGORIES else "Steel"
+    m.category = cat
+    if cat == "Steel":
+        if rename:
+            m.name = "Steel 350W"
+        m.kind = "Elastic"
+        m.E = 200.0
+        m.nu = 0.30
+        m.rho = 7.85e-9
+        m.fy = 0.350
+        m.fu = 0.480
+        m.b = 0.01
+    elif cat == "Concrete":
+        fc_mpa = 35.0
+        if rename:
+            m.name = "Concrete 35 MPa"
+        m.kind = "Concrete02"
+        m.fc = fc_mpa * 1e-3
+        m.E = 4500.0 * math.sqrt(fc_mpa) * 1e-3  # CSA S6-19 Cl. 8.4.1.7 (~26.62 GPa)
+        m.nu = 0.20
+        m.rho = 2.40e-9
+        m.ft = 0.4 * math.sqrt(fc_mpa) * 1e-3    # CSA S6-19 Cl. 8.4.1.8.1 (~2.37 MPa)
+        m.epsc0 = -0.002
+        m.fpcu = -0.2 * fc_mpa * 1e-3
+        m.epsU = -0.0035
+    elif cat == "Aluminum":
+        if rename:
+            m.name = "Aluminum 6061-T6"
+        m.kind = "Elastic"
+        m.alloy = "6061-T6 (Extrusion)"
+        m.E = 70.0
+        m.nu = 0.33
+        m.rho = 2.70e-9
+        m.fy = 0.240
+        m.fu = 0.260
+        m.fwy = 0.105
+        m.fwu = 0.165
+        m.heat_treated = True
+        m.b = 0.01
+    elif cat == "Timber":
+        if rename:
+            m.name = "Timber D.Fir-L No. 1"
+        m.kind = "Timber"
+        try:
+            from .timber_design import apply_timber_spec_to_material, lookup_timber_spec
+            spec = lookup_timber_spec("Sawn Lumber", "Beam and Stringer",
+                                      "Douglas Fir-Larch", "No. 1")
+            if spec is not None:
+                apply_timber_spec_to_material(m, spec)
+                m.category = "Timber"
+                return m
+        except Exception:
+            pass
+        m.E = 12.0
+        m.E05 = 8.0
+        m.nu = 0.30
+        m.rho = 5.5e-10
+    elif cat == "Rebar":
+        if rename:
+            m.name = "Rebar 400W"
+        m.kind = "Steel02"
+        m.E = 200.0
+        m.nu = 0.30
+        m.rho = 7.85e-9
+        m.fy = 0.400
+        m.fu = 0.540
+        m.b = 0.01
+        m.eps_su = 0.10
+    return m
+
+
+def create_material_template(tag: int, category: str,
+                             name: Optional[str] = None) -> Material:
+    """Create a new Material initialized from a standard template."""
+    m = Material(tag)
+    apply_material_template(m, category, rename=True)
+    if name:
+        m.name = name
+    return m
 
 
 SECTION_SHAPES = ("Rectangle", "Circle", "Hexagon", "Octagon", "Box", "Pipe",
@@ -1371,9 +1507,9 @@ def default_project() -> Project:
     p = Project()
     p.title = "Untitled"
     p.materials[1] = Material(1, "Steel (S355)", "Elastic", E=200.0, nu=0.3,
-                              rho=7.85e-9, fy=0.235)
+                              rho=7.85e-9, fy=0.350, fu=0.480, category="Steel")
     p.materials[2] = Material(2, "Concrete C30", "Elastic", E=30.0, nu=0.2,
-                              rho=2.5e-9, fc=0.030)
+                              rho=2.5e-9, fc=0.030, category="Concrete")
     w1 = Section(1, "W610x82", "I-Shape", b=178.0, h=599.0, d=599.0,
                  t=0.0, tw=10.0, tf=12.8)
     w1.A, w1.Iy, w1.Iz, w1.J = 10400.0, 560.0e6, 12.1e6, 488.0e3

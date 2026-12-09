@@ -7,13 +7,17 @@ hidden = [
     "openseespy",
     "openseespywin",
     "openseespywin.opensees",
+    "app.aluminum_design",
     "app.analysis_child",
+    "app.concrete_design",
     "app.console",
+    "app.design_dialogs",
     "app.scriptmodel",
     "app.steel_design",
     "app.steel_design_dialog",
     "app.tablecopy",
     "app.tcl",
+    "app.timber_design",
     "app.wizard_dialog",
 ]
 

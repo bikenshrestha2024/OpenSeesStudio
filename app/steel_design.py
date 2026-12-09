@@ -1794,6 +1794,9 @@ def _eligible_elements(project: Project, config: DesignConfig
         sec = project.section_of(e)
         mat = project.material_of(e)
         if config.steel_only:
+            if mat.category in ("Concrete", "Aluminum", "Timber", "Rebar"):
+                skipped[tag] = f"Non-steel material category '{mat.category}'."
+                continue
             if mat.E < 150.0:
                 skipped[tag] = f"Non-steel modulus E = {mat.E:.2f} GPa (< 150 GPa)."
                 continue

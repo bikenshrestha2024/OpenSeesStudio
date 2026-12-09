@@ -9,9 +9,12 @@ hidden = [
     "openseespy",
     "openseespywin",
     "openseespywin.opensees",
+    "app.aluminum_design",
+    "app.concrete_design",
     "app.meshing",
     "app.steel_design",
     "app.tcl",
+    "app.timber_design",
 ]
 
 excludes = [

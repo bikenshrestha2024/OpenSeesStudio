@@ -614,3 +614,455 @@ def run_moment_curvature(inputs: MomentCurvatureInput) -> MomentCurvatureResult:
         warnings.append("Only the early part of the moment-curvature curve converged.")
     return MomentCurvatureResult(inputs, geometry, confinement, lp,
                                  strong, weak, warnings)
+
+
+# --------------------------------------------------------------------------- #
+# P-M-M Biaxial Interaction Module (ported from Moment-Curvature-Pro)
+# CSA S6-19 Cl. 8.8.3 & Cl. 8.8.5.6 rectangular stress block integration
+# --------------------------------------------------------------------------- #
+def _clip_polygon_halfplane(
+    polygon: List[Tuple[float, float]], A: float, B: float, C: float
+) -> List[Tuple[float, float]]:
+    """Sutherland-Hodgman polygon clip keeping A*x + B*y + C >= 0."""
+    if not polygon:
+        return []
+
+    def inside(pt: Tuple[float, float]) -> bool:
+        return (A * pt[0] + B * pt[1]) >= -C - 1e-6
+
+    def intersect(p1: Tuple[float, float], p2: Tuple[float, float]) -> Tuple[float, float]:
+        d1 = A * p1[0] + B * p1[1] + C
+        d2 = A * p2[0] + B * p2[1] + C
+        denom = d1 - d2
+        t = d1 / denom if abs(denom) > 1e-15 else 0.0
+        return (p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1]))
+
+    clipped: List[Tuple[float, float]] = []
+    n = len(polygon)
+    for i in range(n):
+        cur = polygon[i]
+        prev = polygon[(i - 1) % n]
+        cur_in = inside(cur)
+        prev_in = inside(prev)
+        if cur_in:
+            if not prev_in:
+                clipped.append(intersect(prev, cur))
+            clipped.append(cur)
+        elif prev_in:
+            clipped.append(intersect(prev, cur))
+    return clipped
+
+
+def _polygon_area_centroid(polygon: List[Tuple[float, float]]) -> Tuple[float, float, float]:
+    """Return (area, cx, cy) of a CCW polygon."""
+    n = len(polygon)
+    if n < 3:
+        return 0.0, 0.0, 0.0
+    area2 = 0.0
+    cx6 = 0.0
+    cy6 = 0.0
+    for i in range(n):
+        x1, y1 = polygon[i]
+        x2, y2 = polygon[(i + 1) % n]
+        cross = x1 * y2 - x2 * y1
+        area2 += cross
+        cx6 += (x1 + x2) * cross
+        cy6 += (y1 + y2) * cross
+    signed_area = 0.5 * area2
+    if abs(signed_area) < 1e-12:
+        return 0.0, 0.0, 0.0
+    return abs(signed_area), cx6 / (6.0 * signed_area), cy6 / (6.0 * signed_area)
+
+
+def build_pmm_bars(inputs: MomentCurvatureInput) -> List[dict]:
+    """Generate longitudinal bar coordinates (x, y, As) for P-M-M analysis."""
+    a_bar = math.pi * (inputs.db / 2.0) ** 2
+    dcover = inputs.cover + inputs.dbt + inputs.db / 2.0
+    bars: List[dict] = []
+    if inputs.section == "circular":
+        r_center = max(inputs.D / 2.0 - dcover, 1.0)
+        for i in range(inputs.n_bars):
+            theta = i * (2.0 * math.pi) / inputs.n_bars
+            bars.append({
+                "x": r_center * math.cos(theta),
+                "y": r_center * math.sin(theta),
+                "As": a_bar,
+            })
+    else:
+        x_lim = max(inputs.B / 2.0 - dcover, 0.0)
+        y_lim = max(inputs.H / 2.0 - dcover, 0.0)
+        if inputs.nx > 1:
+            dx = (2.0 * x_lim) / (inputs.nx - 1)
+            for i in range(inputs.nx):
+                bars.append({"x": -x_lim + i * dx, "y": y_lim, "As": a_bar})
+                bars.append({"x": -x_lim + i * dx, "y": -y_lim, "As": a_bar})
+        else:
+            bars.append({"x": 0.0, "y": y_lim, "As": a_bar})
+            bars.append({"x": 0.0, "y": -y_lim, "As": a_bar})
+        if inputs.ny > 2:
+            dy = (2.0 * y_lim) / (inputs.ny - 1)
+            for j in range(1, inputs.ny - 1):
+                bars.append({"x": -x_lim, "y": y_lim - j * dy, "As": a_bar})
+                bars.append({"x": x_lim, "y": y_lim - j * dy, "As": a_bar})
+    return bars
+
+
+def calc_rectangular_pm_point(
+    theta_deg: float, c: float, inputs: MomentCurvatureInput,
+    phic: float, phis: float, bars: List[dict],
+) -> Dict[str, float]:
+    """Exact CSA S6-19 Cl. 8.8.3 rectangular stress-block (P, Mx, My) point.
+
+    P is in kN (+ compression); Mx (about x, bending in H) and My (about y,
+    bending in B) are in kN*m.
+    """
+    fc, B, H, fy = inputs.fc, inputs.B, inputs.H, inputs.fy
+    rad = math.radians(theta_deg)
+    cos_t = math.cos(rad)
+    sin_t = math.sin(rad)
+
+    a1 = max(0.67, 0.85 - 0.0015 * fc)
+    b1 = max(0.67, 0.97 - 0.0025 * fc)
+    ecu = 0.0035
+
+    u_max = (H / 2.0) * abs(cos_t) + (B / 2.0) * abs(sin_t)
+    a = b1 * c
+
+    rect_poly = [
+        (B / 2.0, H / 2.0), (-B / 2.0, H / 2.0),
+        (-B / 2.0, -H / 2.0), (B / 2.0, -H / 2.0),
+    ]
+    clipped = _clip_polygon_halfplane(rect_poly, sin_t, cos_t, -(u_max - a))
+    area, cx, cy = _polygon_area_centroid(clipped)
+    Cc = (a1 * phic * fc * area) / 1000.0
+    Mcx = Cc * cy
+    Mcy = Cc * cx
+
+    Fs_tot = Msx_tot = Msy_tot = 0.0
+    for bar in bars:
+        u = bar["y"] * cos_t + bar["x"] * sin_t
+        eps_s = ecu * (u - (u_max - c)) / max(c, 1e-12)
+        fs = eps_s * 200000.0
+        if abs(fs) > fy:
+            fs = math.copysign(fy, fs)
+        Fs = (phis * fs * bar["As"]) / 1000.0
+        if u > u_max - a:
+            Fs -= (a1 * phic * fc * bar["As"]) / 1000.0
+        Fs_tot += Fs
+        Msx_tot += Fs * bar["y"]
+        Msy_tot += Fs * bar["x"]
+
+    return {
+        "P": Cc + Fs_tot,
+        "Mx": (Mcx + Msx_tot) / 1000.0,
+        "My": (Mcy + Msy_tot) / 1000.0,
+    }
+
+
+def calc_circular_pm_point(
+    theta_deg: float, c: float, inputs: MomentCurvatureInput,
+    phic: float, phis: float, bars: List[dict],
+) -> Dict[str, float]:
+    """Exact CSA S6-19 Cl. 8.8.3 circular-segment stress-block (P, Mx, My) point."""
+    fc, D, fy = inputs.fc, inputs.D, inputs.fy
+    rad = math.radians(theta_deg)
+    cos_t = math.cos(rad)
+    sin_t = math.sin(rad)
+
+    a1 = max(0.67, 0.85 - 0.0015 * fc)
+    b1 = max(0.67, 0.97 - 0.0025 * fc)
+    ecu = 0.0035
+
+    R = D / 2.0
+    u_max = R
+    a = b1 * c
+    d = u_max - a
+
+    area = 0.0
+    local_cu = 0.0
+    if d <= -R:
+        area = math.pi * R * R
+        local_cu = 0.0
+    elif d < R:
+        abs_d = abs(d)
+        alpha = math.acos(max(-1.0, min(1.0, abs_d / R)))
+        a_small = R * R * alpha - abs_d * math.sqrt(max(0.0, R * R - abs_d * abs_d))
+        if a_small > 1e-12:
+            cx_small = (2.0 / (3.0 * a_small)) * ((max(0.0, R * R - abs_d * abs_d)) ** 1.5)
+        else:
+            cx_small = 0.0
+        if d > 0.0:
+            area = a_small
+            local_cu = cx_small
+        else:
+            area = math.pi * R * R - a_small
+            local_cu = (a_small / max(area, 1e-12)) * cx_small
+
+    Cc = (a1 * phic * fc * area) / 1000.0
+    cx = local_cu * sin_t
+    cy = local_cu * cos_t
+    Mcx = Cc * cy
+    Mcy = Cc * cx
+
+    Fs_tot = Msx_tot = Msy_tot = 0.0
+    for bar in bars:
+        u = bar["y"] * cos_t + bar["x"] * sin_t
+        eps_s = ecu * (u - (u_max - c)) / max(c, 1e-12)
+        fs = eps_s * 200000.0
+        if abs(fs) > fy:
+            fs = math.copysign(fy, fs)
+        Fs = (phis * fs * bar["As"]) / 1000.0
+        if u > u_max - a:
+            Fs -= (a1 * phic * fc * bar["As"]) / 1000.0
+        Fs_tot += Fs
+        Msx_tot += Fs * bar["y"]
+        Msy_tot += Fs * bar["x"]
+
+    return {
+        "P": Cc + Fs_tot,
+        "Mx": (Mcx + Msx_tot) / 1000.0,
+        "My": (Mcy + Msy_tot) / 1000.0,
+    }
+
+
+def find_interaction_point_at_p(
+    theta_rad: float,
+    target_p: float,
+    inputs: MomentCurvatureInput,
+    phic: float,
+    phis: float,
+    bars: List[dict],
+    p_r_max: float,
+    p_r_tension: float,
+) -> Dict[str, float]:
+    """Bisect neutral axis depth *c* to find (mx, my, p) on the interaction surface at *target_p*."""
+    theta_deg = math.degrees(theta_rad)
+    if target_p > p_r_max + 1e-6:
+        return {"mx": 0.0, "my": 0.0, "p": target_p}
+    if target_p <= p_r_tension:
+        return {"mx": 0.0, "my": 0.0, "p": p_r_tension}
+
+    calc_pt = (calc_circular_pm_point if inputs.section == "circular"
+               else calc_rectangular_pm_point)
+    dim_ref = inputs.D if inputs.section == "circular" else max(inputs.B, inputs.H)
+    c_min = 0.05
+    c_max = dim_ref * 4.0
+    final_pt = {"Mx": 0.0, "My": 0.0, "P": target_p}
+
+    for _ in range(55):
+        c = 0.5 * (c_min + c_max)
+        pt = calc_pt(theta_deg, c, inputs, phic, phis, bars)
+        diff = pt["P"] - target_p
+        final_pt = pt
+        if abs(diff) < 1e-3 * max(1.0, abs(target_p)):
+            break
+        if diff > 0.0:
+            c_max = c
+        else:
+            c_min = c
+
+    return {"mx": final_pt["Mx"], "my": final_pt["My"], "p": final_pt["P"]}
+
+
+@dataclass
+class PMMInteractionResult:
+    p_ro: float                                 # kN concentric axial resistance Po
+    p_r_max: float                              # kN capped axial resistance (0.75 Po tied / 0.80 Po spiral)
+    p_r_tension: float                          # kN pure tension resistance (negative)
+    phic: float
+    phis: float
+    confinement_type: str                       # "tied" | "spiral"
+    pm_strong: List[Tuple[float, float]]        # [(M_kNm, P_kN), ...] at theta = 0 deg
+    pm_weak: List[Tuple[float, float]]          # [(M_kNm, P_kN), ...] at theta = 90 deg
+    surface: List[Dict[str, float]]             # [{"p", "mx", "my", "theta"}, ...]
+    bars: List[dict]
+
+
+def _pmm_axial_limits(
+    inputs: MomentCurvatureInput,
+    bars: List[dict],
+    phic: float,
+    phis: float,
+    confinement_type: str = "tied",
+) -> Tuple[float, float, float]:
+    """Return (P_ro, P_r_max, P_r_tension) in kN per CSA S6-19 Cl. 8.8.5.6."""
+    total_ast = sum(b["As"] for b in bars)
+    ag = (math.pi * (inputs.D ** 2) / 4.0 if inputs.section == "circular"
+          else inputs.B * inputs.H)
+    a1 = max(0.67, 0.85 - 0.0015 * inputs.fc)
+    p_ro = (phic * a1 * inputs.fc * max(ag - total_ast, 0.0) + phis * total_ast * inputs.fy) / 1000.0
+    cap = 0.80 if confinement_type == "spiral" else 0.75
+    p_r_max = cap * p_ro
+    p_r_tension = -(phis * inputs.fy * total_ast) / 1000.0
+    return p_ro, p_r_max, p_r_tension
+
+
+def calculate_interaction_diagram(
+    inputs: MomentCurvatureInput,
+    *,
+    phic: float = 0.75,
+    phis: float = 0.90,
+    confinement_type: str = "tied",
+    theta_steps: int = 36,
+    p_steps: int = 35,
+    bars: Optional[List[dict]] = None,
+) -> PMMInteractionResult:
+    """Compute the full 3D CSA S6-19 P-Mx-My interaction surface and 2D P-M curves."""
+    bar_list = list(bars) if bars is not None else build_pmm_bars(inputs)
+    p_ro, p_r_max, p_r_tension = _pmm_axial_limits(
+        inputs, bar_list, phic, phis, confinement_type)
+
+    p_vals = [
+        p_r_max - ((1.0 - math.cos(math.pi * (i + 1) / (p_steps + 1))) / 2.0) * (p_r_max - p_r_tension)
+        for i in range(p_steps)
+    ]
+
+    # 2D curves along strong (theta=0) and weak (theta=90) axes
+    pm_strong: List[Tuple[float, float]] = [(0.0, p_r_max)]
+    pm_weak: List[Tuple[float, float]] = [(0.0, p_r_max)]
+    for p_target in [p_r_max] + p_vals:
+        pt_s = find_interaction_point_at_p(
+            0.0, p_target, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+        pm_strong.append((abs(pt_s["mx"]), p_target))
+        pt_w = find_interaction_point_at_p(
+            math.pi / 2.0, p_target, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+        pm_weak.append((abs(pt_w["my"]), p_target))
+    pm_strong.append((0.0, p_r_tension))
+    pm_weak.append((0.0, p_r_tension))
+
+    surface: List[Dict[str, float]] = []
+    for k in range(theta_steps):
+        th = k * (2.0 * math.pi / theta_steps)
+        for p_target in p_vals:
+            pt = find_interaction_point_at_p(
+                th, p_target, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+            surface.append({"p": p_target, "mx": pt["mx"], "my": pt["my"], "theta": th})
+
+    return PMMInteractionResult(
+        p_ro=p_ro, p_r_max=p_r_max, p_r_tension=p_r_tension,
+        phic=phic, phis=phis, confinement_type=confinement_type,
+        pm_strong=pm_strong, pm_weak=pm_weak, surface=surface, bars=bar_list,
+    )
+
+
+def evaluate_pmm_capacity(
+    Pf_kN: float,
+    Mfx_kNm: float,
+    Mfy_kNm: float,
+    inputs: MomentCurvatureInput,
+    *,
+    phic: float = 0.75,
+    phis: float = 0.90,
+    confinement_type: str = "tied",
+    bars: Optional[List[dict]] = None,
+) -> Dict[str, float]:
+    """Evaluate exact 3D P-M-M biaxial capacity & D/C at factored (Pf, Mfx, Mfy).
+
+    Pf_kN is positive for axial compression, negative for axial tension.
+    Mfx_kNm is bending about x-axis (strong, bending across H).
+    Mfy_kNm is bending about y-axis (weak, bending across B).
+    """
+    bar_list = list(bars) if bars is not None else build_pmm_bars(inputs)
+    p_ro, p_r_max, p_r_tension = _pmm_axial_limits(
+        inputs, bar_list, phic, phis, confinement_type)
+
+    if Pf_kN >= 0.0:
+        axial_dc = Pf_kN / max(p_r_max, 1e-9)
+    else:
+        axial_dc = abs(Pf_kN) / max(abs(p_r_tension), 1e-9)
+
+    p_clamped = max(p_r_tension, min(p_r_max, Pf_kN))
+    pt_s_pos = find_interaction_point_at_p(
+        0.0, p_clamped, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+    pt_s_neg = find_interaction_point_at_p(
+        math.pi, p_clamped, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+    pt_w_pos = find_interaction_point_at_p(
+        math.pi / 2.0, p_clamped, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+    pt_w_neg = find_interaction_point_at_p(
+        1.5 * math.pi, p_clamped, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+
+    Mrx_at_P = abs(pt_s_pos["mx"]) if Mfx_kNm >= 0.0 else abs(pt_s_neg["mx"])
+    Mry_at_P = abs(pt_w_pos["my"]) if Mfy_kNm >= 0.0 else abs(pt_w_neg["my"])
+
+    Mf_res = math.hypot(Mfx_kNm, Mfy_kNm)
+    if Pf_kN > p_r_max + 1e-6 or Pf_kN < p_r_tension - 1e-6:
+        Mr_biax = 0.0
+        moment_dc = 999.99 if Mf_res > 1e-6 else axial_dc
+        pmm_dc = max(axial_dc, moment_dc)
+        return {
+            "P_ro": p_ro, "P_r_max": p_r_max, "P_r_tension": p_r_tension,
+            "Mrx_at_P": Mrx_at_P, "Mry_at_P": Mry_at_P, "Mr_biax": Mr_biax,
+            "axial_dc": axial_dc, "moment_dc": moment_dc, "pmm_dc": pmm_dc,
+        }
+
+    if Mf_res <= 1e-9:
+        Mr_biax = max(Mrx_at_P, Mry_at_P)
+        return {
+            "P_ro": p_ro, "P_r_max": p_r_max, "P_r_tension": p_r_tension,
+            "Mrx_at_P": Mrx_at_P, "Mry_at_P": Mry_at_P, "Mr_biax": Mr_biax,
+            "axial_dc": axial_dc, "moment_dc": 0.0, "pmm_dc": axial_dc,
+        }
+
+    if abs(Mfy_kNm) <= 1e-9:
+        Mr_biax = Mrx_at_P
+    elif abs(Mfx_kNm) <= 1e-9:
+        Mr_biax = Mry_at_P
+    else:
+        # Target direction in (Mx, My) plane: atan2(My, Mx) matches theta definition
+        # (at theta=0, Mx>0, My=0; at theta=pi/2, Mx=0, My>0)
+        target_phi = math.atan2(Mfy_kNm, Mfx_kNm)
+
+        def _angle_err(theta: float) -> Tuple[float, float]:
+            pt = find_interaction_point_at_p(
+                theta, p_clamped, inputs, phic, phis, bar_list, p_r_max, p_r_tension)
+            m_mag = math.hypot(pt["mx"], pt["my"])
+            ang = math.atan2(pt["my"], pt["mx"])
+            err = (ang - target_phi + math.pi) % (2.0 * math.pi) - math.pi
+            return err, m_mag
+
+        # Bracket target_phi using coarse 16-sector ring around the contour
+        n_ring = 16
+        step = 2.0 * math.pi / n_ring
+        th_lo = target_phi - step
+        th_hi = target_phi + step
+        e_lo, m_lo = _angle_err(th_lo)
+        e_hi, m_hi = _angle_err(th_hi)
+        if e_lo * e_hi > 0.0:
+            # Expand search across full circle
+            best_th = target_phi
+            best_err = abs(e_lo)
+            best_m = m_lo
+            for i in range(n_ring):
+                th0 = i * step
+                th1 = (i + 1) * step
+                err0, mm0 = _angle_err(th0)
+                err1, mm1 = _angle_err(th1)
+                if abs(err0) < best_err:
+                    best_err, best_th, best_m = abs(err0), th0, mm0
+                if err0 * err1 <= 0.0 and abs(err1 - err0) < math.pi:
+                    th_lo, th_hi, e_lo, e_hi = th0, th1, err0, err1
+                    break
+            else:
+                Mr_biax = best_m
+                th_lo = th_hi = best_th
+
+        if th_hi > th_lo:
+            Mr_biax = 0.5 * (m_lo + m_hi)
+            for _ in range(20):
+                th_mid = 0.5 * (th_lo + th_hi)
+                e_mid, m_mid = _angle_err(th_mid)
+                Mr_biax = m_mid
+                if abs(e_mid) < 1e-4:
+                    break
+                if e_lo * e_mid <= 0.0:
+                    th_hi, e_hi = th_mid, e_mid
+                else:
+                    th_lo, e_lo = th_mid, e_mid
+
+    moment_dc = Mf_res / max(Mr_biax, 1e-9)
+    pmm_dc = max(moment_dc, axial_dc)
+    return {
+        "P_ro": p_ro, "P_r_max": p_r_max, "P_r_tension": p_r_tension,
+        "Mrx_at_P": Mrx_at_P, "Mry_at_P": Mry_at_P, "Mr_biax": Mr_biax,
+        "axial_dc": axial_dc, "moment_dc": moment_dc, "pmm_dc": pmm_dc,
+    }

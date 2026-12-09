@@ -42,6 +42,10 @@ from .results import ResultsDialog
 from .resultsview import ResultsPanel
 from .response_spectrum import ResponseSpectrumDialog, ResponseSpectrumResultsDialog
 from .steel_design_dialog import ElementDesignReportDialog, SteelDesignDialog
+from .design_dialogs import (
+    AluminumDesignDialog, ConcreteDesignDialog, GenericDesignReportDialog,
+    TimberDesignDialog,
+)
 from .tables import TablesDialog
 from .timehistory import TimeHistoryResultsDialog
 from .toolbar_dialog import ToolbarCustomizeDialog
@@ -199,6 +203,13 @@ class MainWindow(QMainWindow):
         self.response_spectrum_dialog = None
         self.steel_design_results = None
         self.steel_design_dialog = None
+        self.aluminum_design_results = None
+        self.aluminum_design_dialog = None
+        self.concrete_design_results = None
+        self.concrete_design_dialog = None
+        self.timber_design_results = None
+        self.timber_design_dialog = None
+        self._active_design_kind = ""
         self.static_cache: Dict[str, opsgen.StaticResults] = {}
         self.results_scenario = ""
         self.model_locked = False
@@ -309,7 +320,16 @@ class MainWindow(QMainWindow):
             "Create a moment-rotation backbone for pushover and nonlinear time history")
         self.a_steel_design = self._act(
             "Steel Design", "steel_design", self.open_steel_design, "",
-            "CSA S6-19 steel section design check, load combinations and D/C ratios")
+            "CSA S6-19 Sec. 10 steel section design check, load combinations and D/C ratios")
+        self.a_aluminum_design = self._act(
+            "Aluminum Design", "aluminum_design", self.open_aluminum_design, "",
+            "CSA S6-19 Sec. 17 aluminum section flexure, shear and axial design check")
+        self.a_concrete_design = self._act(
+            "Concrete Design", "concrete_design", self.open_concrete_design, "",
+            "CSA S6-19 Sec. 8 reinforced concrete beam and column (P-M-M) design check")
+        self.a_timber_design = self._act(
+            "Timber Design", "timber_design", self.open_timber_design, "",
+            "CSA S6-19 Sec. 9 timber flexure, shear, axial and bearing design check")
         self.a_live_load = self._act(
             "Live Load Case", "case", self.live_load, "",
             "Define a moving-load case from a saved vehicle and lane")
@@ -700,12 +720,15 @@ class MainWindow(QMainWindow):
     def _clear_design_ratio_overlay(self) -> None:
         if self.viewport.show_design_ratios or self.viewport.design_ratios:
             self.viewport.clear_design_ratios()
-        if getattr(self, "steel_design_dialog", None) is not None:
-            chk = self.steel_design_dialog.show_dc_chk
-            if chk.isChecked():
-                chk.blockSignals(True)
-                chk.setChecked(False)
-                chk.blockSignals(False)
+        for attr in ("steel_design_dialog", "aluminum_design_dialog",
+                     "concrete_design_dialog", "timber_design_dialog"):
+            dlg = getattr(self, attr, None)
+            if dlg is not None:
+                chk = dlg.show_dc_chk
+                if chk.isChecked():
+                    chk.blockSignals(True)
+                    chk.setChecked(False)
+                    chk.blockSignals(False)
 
     def clean_view(self) -> None:
         self.viewport.stop_animation()
@@ -1016,7 +1039,11 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_beam_diagram)
         group.add_large(self.a_deformation)
         group.add_large(self.a_reactions)
+        group = page.add_group("CSA S6-19 Design")
         group.add_large(self.a_steel_design)
+        group.add_large(self.a_aluminum_design)
+        group.add_large(self.a_concrete_design)
+        group.add_large(self.a_timber_design)
         group = page.add_group("Model state")
         group.add_large(self.a_lock)
 
@@ -1032,6 +1059,9 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_section_props)
         group.add_large(self.a_moment_curvature)
         group.add_large(self.a_steel_design)
+        group.add_large(self.a_aluminum_design)
+        group.add_large(self.a_concrete_design)
+        group.add_large(self.a_timber_design)
         group = page.add_group("Scripting")
         group.add_large(self.a_console)
 
@@ -2132,7 +2162,9 @@ class MainWindow(QMainWindow):
         g_mat = group("Materials", "materials", len(p.materials))
         used_materials = {e.mat for e in p.elements.values()}
         for m in p.materials.values():
-            item = add_child(g_mat, f"{m.tag}   {m.name}   ({m.kind})",
+            cat = m.effective_category()
+            lbl = f"{cat}" if cat == m.kind else f"{cat} · {m.kind}"
+            item = add_child(g_mat, f"{m.tag}   {m.name}   ({lbl})",
                              "material", m.tag)
             if m.tag not in used_materials:
                 item.setForeground(0, QBrush(QColor(theme.ACCENT)))
@@ -3079,15 +3111,25 @@ class MainWindow(QMainWindow):
             edit.triggered.connect(lambda: self._edit_element(tag))
             table = menu.addAction("Open element table")
             table.triggered.connect(lambda: self.open_tables(2))
-            if (self.steel_design_results is not None
-                    and tag in self.steel_design_results.elements):
-                el_res = self.steel_design_results.elements[tag]
-                menu.addSeparator()
-                rep = menu.addAction(
-                    f"CSA S6-19 Design Report… (D/C = {el_res.governing.max_dc:.2f})")
-                rep.triggered.connect(lambda _c=False, t=tag: self.show_element_design_report(t))
-                tbl = menu.addAction("Open Steel Design Table")
-                tbl.triggered.connect(self.open_steel_design)
+            for kind, res_obj, open_fn, rep_lbl, tbl_lbl in (
+                ("steel", self.steel_design_results, self.open_steel_design,
+                 "CSA S6-19 Design Report", "Open Steel Design Table"),
+                ("aluminum", self.aluminum_design_results, self.open_aluminum_design,
+                 "CSA S6-19 Aluminum Report", "Open Aluminum Design Table"),
+                ("concrete", self.concrete_design_results, self.open_concrete_design,
+                 "CSA S6-19 Concrete Report", "Open Concrete Design Table"),
+                ("timber", self.timber_design_results, self.open_timber_design,
+                 "CSA S6-19 Timber Report", "Open Timber Design Table"),
+            ):
+                if res_obj is not None and tag in res_obj.elements:
+                    el_res = res_obj.elements[tag]
+                    menu.addSeparator()
+                    rep = menu.addAction(
+                        f"{rep_lbl}… (D/C = {el_res.governing.max_dc:.2f})")
+                    rep.triggered.connect(
+                        lambda _c=False, t=tag, k=kind: self.show_element_design_report(t, k))
+                    tbl = menu.addAction(tbl_lbl)
+                    tbl.triggered.connect(open_fn)
         menu.addSeparator()
         delete = menu.addAction("Delete")
         delete.setEnabled(not self.model_locked)
@@ -3611,8 +3653,13 @@ class MainWindow(QMainWindow):
             self.a_spectrum_results.setEnabled(False)
         self.static_cache.clear()
         self.steel_design_results = None
-        if self.steel_design_dialog is not None:
-            self.steel_design_dialog.refresh_project()
+        self.aluminum_design_results = None
+        self.concrete_design_results = None
+        self.timber_design_results = None
+        for dlg in (self.steel_design_dialog, self.aluminum_design_dialog,
+                    self.concrete_design_dialog, self.timber_design_dialog):
+            if dlg is not None:
+                dlg.refresh_project()
         self.viewport.clear_results()
         self._refresh_mode_combo()
         if hasattr(self, "results_panel"):
@@ -4578,7 +4625,157 @@ class MainWindow(QMainWindow):
         statuses = {t: r.status for t, r in self.steel_design_results.elements.items()}
         self.viewport.set_design_ratios(ratios, statuses, show_labels=show_labels)
 
-    def show_element_design_report(self, tag: int) -> None:
+    def open_aluminum_design(self) -> None:
+        if self.aluminum_design_dialog is None:
+            dlg = AluminumDesignDialog(
+                self.project,
+                static_cache=self.static_cache,
+                selected_elements=sorted(self.viewport.sel_elements),
+                parent=self,
+            )
+            dlg.designCompleted.connect(lambda r: self._on_code_design_completed("aluminum", r))
+            dlg.viewportDisplayChanged.connect(lambda s, l: self._on_code_viewport_toggle("aluminum", s, l))
+            dlg.elementHighlighted.connect(lambda t: self.viewport.select_elements([t]))
+            self.aluminum_design_dialog = dlg
+        else:
+            self.aluminum_design_dialog.project = self.project
+            self.aluminum_design_dialog.static_cache = self.static_cache
+            self.aluminum_design_dialog.set_selected_elements(sorted(self.viewport.sel_elements))
+            self.aluminum_design_dialog.refresh_project()
+        self.aluminum_design_dialog.show()
+        self.aluminum_design_dialog.raise_()
+        self.aluminum_design_dialog.activateWindow()
+
+    def open_concrete_design(self) -> None:
+        if self.concrete_design_dialog is None:
+            dlg = ConcreteDesignDialog(
+                self.project,
+                static_cache=self.static_cache,
+                selected_elements=sorted(self.viewport.sel_elements),
+                parent=self,
+            )
+            dlg.designCompleted.connect(lambda r: self._on_code_design_completed("concrete", r))
+            dlg.viewportDisplayChanged.connect(lambda s, l: self._on_code_viewport_toggle("concrete", s, l))
+            dlg.elementHighlighted.connect(lambda t: self.viewport.select_elements([t]))
+            self.concrete_design_dialog = dlg
+        else:
+            self.concrete_design_dialog.project = self.project
+            self.concrete_design_dialog.static_cache = self.static_cache
+            self.concrete_design_dialog.set_selected_elements(sorted(self.viewport.sel_elements))
+            self.concrete_design_dialog.refresh_project()
+        self.concrete_design_dialog.show()
+        self.concrete_design_dialog.raise_()
+        self.concrete_design_dialog.activateWindow()
+
+    def open_timber_design(self) -> None:
+        if self.timber_design_dialog is None:
+            dlg = TimberDesignDialog(
+                self.project,
+                static_cache=self.static_cache,
+                selected_elements=sorted(self.viewport.sel_elements),
+                parent=self,
+            )
+            dlg.designCompleted.connect(lambda r: self._on_code_design_completed("timber", r))
+            dlg.viewportDisplayChanged.connect(lambda s, l: self._on_code_viewport_toggle("timber", s, l))
+            dlg.elementHighlighted.connect(lambda t: self.viewport.select_elements([t]))
+            self.timber_design_dialog = dlg
+        else:
+            self.timber_design_dialog.project = self.project
+            self.timber_design_dialog.static_cache = self.static_cache
+            self.timber_design_dialog.set_selected_elements(sorted(self.viewport.sel_elements))
+            self.timber_design_dialog.refresh_project()
+        self.timber_design_dialog.show()
+        self.timber_design_dialog.raise_()
+        self.timber_design_dialog.activateWindow()
+
+    def _on_code_design_completed(self, kind: str, res) -> None:
+        labels = {
+            "aluminum": "CSA S6-19 Sec. 17 Aluminum",
+            "concrete": "CSA S6-19 Sec. 8 Concrete",
+            "timber": "CSA S6-19 Sec. 9 Timber",
+        }
+        if kind == "aluminum":
+            self.aluminum_design_results = res
+            dlg = self.aluminum_design_dialog
+        elif kind == "concrete":
+            self.concrete_design_results = res
+            dlg = self.concrete_design_dialog
+        else:
+            self.timber_design_results = res
+            dlg = self.timber_design_dialog
+        self._active_design_kind = kind
+        show_lbl = True
+        if dlg is not None:
+            chk = dlg.show_dc_chk
+            if not chk.isChecked():
+                chk.blockSignals(True)
+                chk.setChecked(True)
+                chk.blockSignals(False)
+            show_lbl = dlg.show_labels_chk.isChecked()
+        self._turn_off_deformed_for_design()
+        ratios = {t: r.governing.max_dc for t, r in res.elements.items()}
+        statuses = {t: r.status for t, r in res.elements.items()}
+        self.viewport.set_design_ratios(
+            ratios, statuses, show_labels=show_lbl, title=labels[kind])
+        self._log(
+            f"{labels[kind]} check ({res.solver_mode}): {len(res.elements)} element(s) "
+            f"checked across {len(res.combos_checked)} combo(s). "
+            f"PASS={res.pass_count}, FAIL={res.fail_count}, "
+            f"Max D/C={res.max_dc:.3f} (Elem {res.max_dc_elem}).")
+        self._status(
+            f"{labels[kind]}: {res.pass_count} pass, {res.fail_count} fail, "
+            f"max D/C = {res.max_dc:.2f}")
+
+    def _on_code_viewport_toggle(self, kind: str, show_dc: bool, show_labels: bool) -> None:
+        res_map = {
+            "aluminum": (self.aluminum_design_results, "CSA S6-19 Sec. 17 Aluminum"),
+            "concrete": (self.concrete_design_results, "CSA S6-19 Sec. 8 Concrete"),
+            "timber": (self.timber_design_results, "CSA S6-19 Sec. 9 Timber"),
+        }
+        res, lbl = res_map[kind]
+        if not show_dc or res is None:
+            self.viewport.clear_design_ratios()
+            return
+        self._turn_off_deformed_for_design()
+        ratios = {t: r.governing.max_dc for t, r in res.elements.items()}
+        statuses = {t: r.status for t, r in res.elements.items()}
+        self.viewport.set_design_ratios(
+            ratios, statuses, show_labels=show_labels, title=lbl)
+
+    def show_element_design_report(self, tag: int, kind: str = "steel") -> None:
+        if kind == "aluminum":
+            if self.aluminum_design_results is None or tag not in self.aluminum_design_results.elements:
+                self._warn(f"No CSA S6-19 Aluminum design results for element {tag}.")
+                return
+            from .aluminum_design import format_aluminum_report_html
+            r = self.aluminum_design_results.elements[tag]
+            GenericDesignReportDialog(
+                f"CSA S6-19 Aluminum Report — Element {tag}",
+                format_aluminum_report_html(r, self.aluminum_design_results.config),
+                f"CSA_S6_19_Aluminum_Elem_{tag}.html", self).exec()
+            return
+        if kind == "concrete":
+            if self.concrete_design_results is None or tag not in self.concrete_design_results.elements:
+                self._warn(f"No CSA S6-19 Concrete design results for element {tag}.")
+                return
+            from .concrete_design import format_concrete_report_html
+            r = self.concrete_design_results.elements[tag]
+            GenericDesignReportDialog(
+                f"CSA S6-19 Concrete Report — Element {tag}",
+                format_concrete_report_html(r, self.concrete_design_results.config),
+                f"CSA_S6_19_Concrete_Elem_{tag}.html", self).exec()
+            return
+        if kind == "timber":
+            if self.timber_design_results is None or tag not in self.timber_design_results.elements:
+                self._warn(f"No CSA S6-19 Timber design results for element {tag}.")
+                return
+            from .timber_design import format_timber_report_html
+            r = self.timber_design_results.elements[tag]
+            GenericDesignReportDialog(
+                f"CSA S6-19 Timber Report — Element {tag}",
+                format_timber_report_html(r, self.timber_design_results.config),
+                f"CSA_S6_19_Timber_Elem_{tag}.html", self).exec()
+            return
         if (self.steel_design_results is None
                 or tag not in self.steel_design_results.elements):
             self._warn(f"No CSA S6-19 design check results for element {tag}.")

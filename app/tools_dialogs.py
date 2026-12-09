@@ -22,6 +22,8 @@ from .dialogs import BaseDialog, hint, int_spin, spin
 from .hinge_catalog import defaults as hinge_defaults
 from .model import HingeDefinition, Project, Section
 from .moment_curvature import (MomentCurvatureInput, MomentCurvatureResult,
+                               PMMInteractionResult,
+                               calculate_interaction_diagram,
                                run_moment_curvature)
 from .section_property import (PARAM_LABELS, SHAPE_DEFS,
                                SectionPropertyResult,
@@ -453,6 +455,7 @@ class MomentCurvatureDialog(BaseDialog):
         self.project = project
         self.selected_beams = list(selected_beams or [])
         self.result: Optional[MomentCurvatureResult] = None
+        self.pmm_result: Optional[PMMInteractionResult] = None
         self._dirty = True
         self.resize(1120, 900)
         self.body.addWidget(hint(
@@ -551,12 +554,14 @@ class MomentCurvatureDialog(BaseDialog):
         self.tabs = QTabWidget()
         self.mc_plot = XYPlot()
         self.backbone_plot = XYPlot()
+        self.pm_plot = XYPlot()
         self.summary = QTextEdit()
         self.summary.setReadOnly(True)
         self.summary.setStyleSheet(
             "font-family: Consolas, monospace; font-size: 11px;")
         self.tabs.addTab(self.mc_plot, "Moment-curvature")
         self.tabs.addTab(self.backbone_plot, "Backbone")
+        self.tabs.addTab(self.pm_plot, "P-M Interaction (CSA S6-19)")
         self.tabs.addTab(self.summary, "Summary")
         self.body.addWidget(self.tabs, 1)
 
@@ -617,9 +622,14 @@ class MomentCurvatureDialog(BaseDialog):
         try:
             QApplication.setOverrideCursor(Qt.WaitCursor)
             QApplication.processEvents()
-            self.result = run_moment_curvature(self._inputs())
+            inp = self._inputs()
+            self.result = run_moment_curvature(inp)
+            self.pmm_result = calculate_interaction_diagram(
+                inp, phic=0.75, phis=0.90, confinement_type="tied",
+                theta_steps=16, p_steps=25)
         except Exception as exc:
             self.result = None
+            self.pmm_result = None
             self.status.setText(str(exc))
             self.status.setStyleSheet("color:#c92a2a; font-weight:600;")
             return
@@ -668,6 +678,23 @@ class MomentCurvatureDialog(BaseDialog):
             [p[1] / 1000.0 for p in curve.backbone],
             "Plastic rotation (rad)", "Moment (kN m)",
             "Idealised moment-rotation backbone", markers)
+        if self.pmm_result is not None:
+            pm_pts = (self.pmm_result.pm_weak
+                      if (self.axis.currentData() == "weak"
+                          and self.result.inputs.section == "rectangular")
+                      else self.pmm_result.pm_strong)
+            pm_markers = [
+                (0.0, self.pmm_result.p_r_max, f"Pr,max={self.pmm_result.p_r_max:.0f}"),
+                (0.0, self.pmm_result.p_r_tension, f"Pr,t={self.pmm_result.p_r_tension:.0f}"),
+            ]
+            self.pm_plot.set_data(
+                [pt[0] for pt in pm_pts],
+                [pt[1] for pt in pm_pts],
+                "Factored Moment Mr (kN·m)",
+                "Factored Axial Load Pr (kN, + comp)",
+                f"CSA S6-19 P-M Interaction (φc={self.pmm_result.phic:.2f}, φs={self.pmm_result.phis:.2f})",
+                pm_markers,
+            )
         lines = [
             f"Section              {self.result.inputs.section}",
             f"Hinge axis           {self.axis.currentData()}",

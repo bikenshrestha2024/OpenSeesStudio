@@ -428,10 +428,13 @@ check("section property stores an outline",
 spd.close()
 win.project.sections[section.tag] = section
 section_dialog = dialogs.SectionDialog(win.project, select_tag=section.tag)
+mod_ed = section_dialog.create_modify_editor()
 check("section dialog selects the transferred custom section",
       section_dialog.current is not None
       and section_dialog.current.tag == section.tag
-      and section_dialog.tabs.currentIndex() == 1)
+      and mod_ed is not None and mod_ed.tabs.currentIndex() == 2)
+if mod_ed is not None:
+    mod_ed.close()
 section_dialog.close()
 del win.project.sections[section.tag]
 mcd = MomentCurvatureDialog(win.project)
@@ -1245,41 +1248,66 @@ check("material dialog shows two decimals",
       and md.rho.decimals() == 2)
 
 sd = dialogs.SectionDialog(win.project)
+check("section manager lists current model sections",
+      sd.table.rowCount() == len(sd.sections) and sd.current is not None)
+sed = sd.create_add_editor()
+sed.show()
+app.processEvents()
+check("section editor has Standard, Custom, Value tabs",
+      sed.tabs.count() == 3
+      and "Standard" in sed.tabs.tabText(0)
+      and "Custom" in sed.tabs.tabText(1)
+      and "Value" in sed.tabs.tabText(2))
 check("section dialog shows two decimals",
-      sd.b.decimals() == 2 and sd.h.decimals() == 2
-      and sd.d.decimals() == 2)
-sd.tabs.setCurrentIndex(1)
-sd.b.setValue(0.5)
-check("section dialog converts", abs(sd.current.b - 500.0) < 1e-6,
-      f"({sd.current.b:.3f} mm)")
+      sed.b.decimals() == 2 and sed.h.decimals() == 2
+      and sed.d.decimals() == 2)
+sed.tabs.setCurrentIndex(1)
+app.processEvents()
+sed.b.setValue(0.5)
+check("section dialog converts", abs(sed.current.b - 500.0) < 1e-6,
+      f"({sed.current.b:.3f} mm)")
 check("AISC database loaded", len(steelsections.AISC["W"][1]) > 250)
 check("CISC database loaded", len(steelsections.CISC["W"][1]) > 250)
-sd.tabs.setCurrentIndex(0)
-sd.db.setCurrentIndex(sd.db.findData("AISC"))
-sd.family.setCurrentIndex(sd.family.findData("W"))
-row = sd._find_designation("W12X26")
-sd.standard_table.selectRow(row)
-check("AISC W section selected",
-      sd.current.is_standard and sd.current.designation == "W12X26"
-      and abs(sd.current.A - 4940.0) < 1e-6
-      and abs(sd.current.Iy - 84.9e6) < 1e3,
-      f"({sd.current.A:.0f} mm²)")
-sd.db.setCurrentIndex(sd.db.findData("CISC"))
-sd.family.setCurrentIndex(sd.family.findData("W"))
-row = sd._find_designation("W310x39")
-sd.standard_table.selectRow(row)
-check("CISC W section selected",
-      sd.current.designation == "W310x39"
-      and abs(sd.current.A - 4940.0) < 1e-6)
-sd.tabs.setCurrentIndex(1)
-sd.shape.setCurrentIndex(sd.shape.findData("Hexagon"))
-check("custom hexagonal shape", sd.current.shape == "Hexagon"
-      and sd.current.catalog == "Custom" and sd.current.A > 0)
+sed.tabs.setCurrentIndex(0)
+sed.db.setCurrentIndex(sed.db.findData("AISC"))
+sed.family.setCurrentIndex(sed.family.findData("W"))
+sed.std_section.setCurrentIndex(sed.std_section.findText("W12X26"))
+app.processEvents()
+check("AISC W section selected from dropdown",
+      sed.current.is_standard and sed.current.designation == "W12X26"
+      and abs(sed.current.A - 4940.0) < 1e-6
+      and abs(sed.current.Iy - 84.9e6) < 1e3
+      and sed._std_dim_rows["tf"][1].isVisible()
+      and not sed._std_dim_rows["t"][1].isVisible(),
+      f"({sed.current.A:.0f} mm²)")
+sed.db.setCurrentIndex(sed.db.findData("CISC"))
+sed.family.setCurrentIndex(sed.family.findData("W"))
+sed.std_section.setCurrentIndex(sed.std_section.findText("W310x39"))
+app.processEvents()
+check("CISC W section selected from dropdown",
+      sed.current.designation == "W310x39"
+      and abs(sed.current.A - 4940.0) < 1e-6)
+sed.family.setCurrentIndex(sed.family.findData("HSS Rect"))
+app.processEvents()
+check("HSS Rect dropdown populates & shows H, B, t only",
+      sed.std_section.count() > 50 and sed.current.shape == "Box"
+      and sed._std_dim_rows["t"][1].isVisible()
+      and not sed._std_dim_rows["tf"][1].isVisible())
+sed.tabs.setCurrentIndex(1)
+sed.shape.setCurrentIndex(sed.shape.findData("Hexagon"))
+app.processEvents()
+check("custom hexagonal shape hides unrelated dimensions",
+      sed.current.shape == "Hexagon"
+      and sed.current.catalog == "Custom" and sed.current.A > 0
+      and sed.d.isVisible() and not sed.b.isVisible() and not sed.tw.isVisible())
 section_count = len(sd.sections)
-sd._add()
-check("add button adds the editor section",
+sed._apply_and_continue()
+check("Apply button adds editor section to manager list",
       len(sd.sections) == section_count + 1
-      and list(sd.sections.values())[-1].shape == "Hexagon")
+      and list(sd.sections.values())[-1].shape == "Hexagon"
+      and sd.table.rowCount() == section_count + 1)
+sed.close()
+sd.close()
 
 dp = default_project()
 check("default sections",
@@ -1826,20 +1854,24 @@ check("ResultsDialog shows Solid Stresses tab", "Solid Stresses" in tab_names, f
 print("== HollowDodecagon & CSA S6-19 Steel Design UI ==")
 from app.steel_design_dialog import ElementDesignReportDialog, SteelDesignDialog
 
-# 1. SectionDialog HollowDodecagon + preset
+# 1. SectionDialog / SectionEditorDialog HollowDodecagon + preset
 win.project = default_project()
 win.viewport.set_project(win.project)
 sdlg = dialogs.SectionDialog(win.project, win)
-sdlg.start_new()
-idx_dd = sdlg.shape.findData("HollowDodecagon")
-check("SectionDialog has HollowDodecagon", idx_dd >= 0)
-sdlg.shape.setCurrentIndex(idx_dd)
-check("SectionDialog shows dodecagon preset", not sdlg.dodecagon_preset.isHidden())
-sdlg.dodecagon_preset.setCurrentIndex(1)  # 400 A/F x 9.5 mm
-check("SectionDialog preset sets D=400, t=9.5",
-      abs(sdlg.current.d - 400.0) < 1e-6 and abs(sdlg.current.t - 9.5) < 1e-6)
-check("SectionDialog HollowDodecagon A=11928.29",
-      abs(sdlg.current.A - 11928.29) < 0.2, f"({sdlg.current.A:.2f})")
+sedlg = sdlg.create_add_editor()
+sedlg.show()
+sedlg.tabs.setCurrentIndex(1)
+idx_dd = sedlg.shape.findData("HollowDodecagon")
+check("SectionEditorDialog has HollowDodecagon", idx_dd >= 0)
+sedlg.shape.setCurrentIndex(idx_dd)
+app.processEvents()
+check("SectionEditorDialog shows dodecagon preset", not sedlg.dodecagon_preset.isHidden())
+sedlg.dodecagon_preset.setCurrentIndex(1)  # 400 A/F x 9.5 mm
+check("SectionEditorDialog preset sets D=400, t=9.5",
+      abs(sedlg.current.d - 400.0) < 1e-6 and abs(sedlg.current.t - 9.5) < 1e-6)
+check("SectionEditorDialog HollowDodecagon A=11928.29",
+      abs(sedlg.current.A - 11928.29) < 0.2, f"({sedlg.current.A:.2f})")
+sedlg.close()
 sdlg.close()
 
 # 2. Build a 2-element steel dodecagon cantilever pole in MainWindow
@@ -1976,6 +2008,134 @@ QTest.keyClick(win.viewport, Qt.Key_Escape)
 check("Escape cancels Draw Solid mode",
       not win.viewport.draw_element_mode and not win.a_draw_solid.isChecked()
       and win.draw_dock.isHidden())
+
+# ========================================================================= #
+# CSA S6-19 Aluminum, Concrete, Timber Design Dialogs & Timber Material UI
+# ========================================================================= #
+from app.dialogs import MaterialDialog
+from app.tools_dialogs import MomentCurvatureDialog
+from app.model import ElementLoad, LoadCase, LoadCombination, Material, Section
+
+# 1. MaterialDialog template menu, category-specific visibility, auto-G, and Rebar
+mdlg = MaterialDialog(win.project, win)
+mdlg.show()
+app.processEvents()
+menu_cats = [a.data() for a in mdlg.add_menu.actions()]
+check("MaterialDialog New menu has all 5 templates",
+      menu_cats == ["Steel", "Concrete", "Aluminum", "Timber", "Rebar"],
+      f"got {menu_cats}")
+
+# Steel template: fy=350 MPa, fu=480 MPa, E=200 GPa, auto G, no fc shown
+mdlg._add_template("Steel")
+app.processEvents()
+check("MaterialDialog Steel defaults & hides concrete/timber fields",
+      mdlg.current is not None and mdlg.current.effective_category() == "Steel"
+      and abs(mdlg.current.fy - 0.350) < 1e-6
+      and abs(mdlg.current.fu - 0.480) < 1e-6
+      and abs(mdlg.current.E - 200.0) < 1e-6
+      and mdlg.fy.isVisible() and mdlg.fu.isVisible()
+      and mdlg.nu.isVisible() and mdlg.G_display.isVisible()
+      and not mdlg.fc.isVisible() and not mdlg.epsc0.isVisible()
+      and not mdlg.aluminum_box.isVisible() and not mdlg.timber_box.isVisible())
+# Auto-G updates when Poisson's ratio changes
+g_before = mdlg.G_display.text()
+mdlg.nu.setValue(0.25)
+app.processEvents()
+check("MaterialDialog auto-G updates when nu changes",
+      mdlg.G_display.text() != g_before
+      and abs(mdlg.current.G - (200.0 / (2.0 * 1.25))) < 1e-6)
+
+# Concrete template: fc', Ec, fcr, Concrete02 params visible; fy/fu hidden
+mdlg._add_template("Concrete")
+app.processEvents()
+check("MaterialDialog Concrete shows fc'/Ec & hides steel fields",
+      mdlg.current is not None and mdlg.current.effective_category() == "Concrete"
+      and abs(mdlg.current.fc - 0.035) < 1e-6
+      and mdlg.fc.isVisible() and mdlg.ft.isVisible()
+      and mdlg.epsc0.isVisible() and mdlg._auto_ec_btn.isVisible()
+      and not mdlg.fy.isVisible() and not mdlg.fu.isVisible()
+      and not mdlg.b.isVisible() and not mdlg.timber_box.isVisible())
+
+# Aluminum template: Fy/Fu/E=70 GPa/nu=0.33 + HAZ alloy box; fc hidden
+mdlg._add_template("Aluminum")
+app.processEvents()
+check("MaterialDialog Aluminum shows alloy/HAZ props & hides concrete fields",
+      mdlg.current is not None and mdlg.current.effective_category() == "Aluminum"
+      and abs(mdlg.current.E - 70.0) < 1e-6
+      and abs(mdlg.current.fy - 0.240) < 1e-6
+      and abs(mdlg.current.fu - 0.260) < 1e-6
+      and mdlg.fy.isVisible() and mdlg.fu.isVisible()
+      and mdlg.aluminum_box.isVisible()
+      and not mdlg.fc.isVisible() and not mdlg.timber_box.isVisible())
+
+# Timber template: Timber box visible; nu/fc/fy hidden
+n_before = len(mdlg.materials)
+mdlg._add_timber()
+app.processEvents()
+check("MaterialDialog Timber adds Timber material & hides metal/concrete fields",
+      len(mdlg.materials) == n_before + 1
+      and mdlg.current is not None and mdlg.current.kind == "Timber"
+      and mdlg.timber_box.isVisible()
+      and not mdlg.nu.isVisible() and not mdlg.fc.isVisible()
+      and not mdlg.fy.isVisible() and not mdlg.aluminum_box.isVisible()
+      and "0.065" in mdlg.G_display.text())
+
+# Rebar template: fy=400 MPa, fu=540 MPa, Es=200 GPa, Steel02 + eps_su; fc hidden
+mdlg._add_template("Rebar")
+app.processEvents()
+check("MaterialDialog Rebar defaults fy=400 MPa & shows rebar fields only",
+      mdlg.current is not None and mdlg.current.effective_category() == "Rebar"
+      and mdlg.current.kind == "Steel02"
+      and abs(mdlg.current.fy - 0.400) < 1e-6
+      and abs(mdlg.current.fu - 0.540) < 1e-6
+      and abs(mdlg.current.E - 200.0) < 1e-6
+      and mdlg.fy.isVisible() and mdlg.fu.isVisible()
+      and mdlg.b.isVisible() and mdlg.eps_su.isVisible()
+      and not mdlg.fc.isVisible() and not mdlg.timber_box.isVisible()
+      and not mdlg.aluminum_box.isVisible())
+mdlg.close()
+
+# 2. MomentCurvatureDialog includes CSA S6-19 P-M Interaction tab
+mcdlg = MomentCurvatureDialog(win.project, [], win)
+check("MomentCurvatureDialog has P-M Interaction tab",
+      any("P-M" in mcdlg.tabs.tabText(i) for i in range(mcdlg.tabs.count())))
+mcdlg._calculate()
+check("MomentCurvatureDialog computes P-M-M interaction result",
+      mcdlg.pmm_result is not None and mcdlg.pmm_result.p_r_max > 0.0)
+mcdlg.close()
+
+# 3. CSA S6-19 Aluminum, Concrete, and Timber design dialogs open & run cleanly
+for label, open_fn, attr_dlg, mat_obj, sec_obj in (
+    ("Aluminum", win.open_aluminum_design, "aluminum_design_dialog",
+     Material(1, "Aluminum 6061-T6", "Elastic", E=70.0, nu=0.33, rho=2.7e-9, fy=0.240),
+     Section(1, "Al-I250", "I-Shape", b=150.0, h=250.0, tw=8.0, tf=12.0)),
+    ("Concrete", win.open_concrete_design, "concrete_design_dialog",
+     Material(1, "Concrete C35", "Concrete02", E=30.0, nu=0.2, rho=2.4e-9, fc=0.035),
+     Section(1, "RC 350x600", "Rectangle", b=350.0, h=600.0)),
+    ("Timber", win.open_timber_design, "timber_design_dialog",
+     Material(1, "Timber D.Fir-L", "Timber", E=12.0, nu=0.3, rho=5.5e-10),
+     Section(1, "Tim 200x400", "Rectangle", b=200.0, h=400.0)),
+):
+    p_d = default_project()
+    p_d.materials = {1: mat_obj}
+    sec_obj.compute()
+    p_d.sections = {1: sec_obj}
+    p_d.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True, True, True, True, False, False])
+    p_d.nodes[2] = Node(2, 4000.0, 0.0, 0.0, [False, True, True, True, False, False])
+    p_d.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+    p_d.cases = {"ULS": LoadCase("ULS", "Live")}
+    p_d.elem_loads = [ElementLoad(1, 1, "ULS", "uniform", "Global Z", -0.015)]
+    p_d.combos = {"ULS1": LoadCombination("ULS1", [("ULS", 1.0)])}
+    win.project = p_d
+    win.static_cache.clear()
+    win.viewport.set_project(win.project)
+    open_fn()
+    dlg = getattr(win, attr_dlg)
+    dlg._run_check()
+    check(f"{label}DesignDialog runs and populates table",
+          dlg.results is not None and dlg.table.rowCount() == 1
+          and win.viewport.show_design_ratios and 1 in win.viewport.design_ratios)
+    dlg.close()
 
 print()
 if FAILS:

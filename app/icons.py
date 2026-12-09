@@ -939,6 +939,58 @@ def _draw(p: QPainter, name: str, accent: str) -> None:
         _pen(p, accent, 1.7)
         p.drawPolyline([QPointF(9.0, 10.5), QPointF(11.2, 12.8), QPointF(15.5, 8.2)])
 
+    elif name == "aluminum_design":
+        # Extruded I/box aluminum profile + D/C bar
+        _fill(p, "#e6f2fa")
+        p.drawRoundedRect(QRectF(4.5, 3.0, 15.0, 14.0), 2.0, 2.0)
+        _pen(p, "#475569", 1.5)
+        p.drawRoundedRect(QRectF(4.5, 3.0, 15.0, 14.0), 2.0, 2.0)
+        _fill(p, "#ffffff")
+        p.drawRect(QRectF(7.8, 6.2, 8.4, 7.6))
+        _pen(p, "#475569", 1.2)
+        p.drawRect(QRectF(7.8, 6.2, 8.4, 7.6))
+        _fill(p, GREEN)
+        p.drawRoundedRect(QRectF(3.5, 19.2, 6.0, 2.6), 0.8, 0.8)
+        _fill(p, ORANGE)
+        p.drawRoundedRect(QRectF(10.0, 19.2, 5.0, 2.6), 0.8, 0.8)
+        _fill(p, "#dc2626")
+        p.drawRoundedRect(QRectF(15.5, 19.2, 5.0, 2.6), 0.8, 0.8)
+
+    elif name == "concrete_design":
+        # Reinforced concrete cross-section with rebar dots + D/C bar
+        _fill(p, "#e2e8f0")
+        p.drawRect(QRectF(5.0, 3.0, 14.0, 14.0))
+        _pen(p, INK, 1.5)
+        p.drawRect(QRectF(5.0, 3.0, 14.0, 14.0))
+        _pen(p, accent, 1.1)
+        p.drawRect(QRectF(7.2, 5.2, 9.6, 9.6))
+        _fill(p, "#1e3a5f")
+        for rx, ry in ((7.8, 5.8), (12.0, 5.8), (16.2, 5.8),
+                       (7.8, 14.2), (12.0, 14.2), (16.2, 14.2)):
+            p.drawEllipse(QPointF(rx, ry), 1.25, 1.25)
+        _fill(p, GREEN)
+        p.drawRoundedRect(QRectF(3.5, 19.2, 6.0, 2.6), 0.8, 0.8)
+        _fill(p, ORANGE)
+        p.drawRoundedRect(QRectF(10.0, 19.2, 5.0, 2.6), 0.8, 0.8)
+        _fill(p, "#dc2626")
+        p.drawRoundedRect(QRectF(15.5, 19.2, 5.0, 2.6), 0.8, 0.8)
+
+    elif name == "timber_design":
+        # Timber beam cross-section with wood grain lines + D/C bar
+        _fill(p, "#f3dfb8")
+        p.drawRect(QRectF(5.5, 3.0, 13.0, 14.0))
+        _pen(p, "#8a5a2b", 1.5)
+        p.drawRect(QRectF(5.5, 3.0, 13.0, 14.0))
+        _pen(p, "#b07d48", 1.0)
+        p.drawArc(QRectF(7.0, 5.0, 10.0, 10.0), 0, 360 * 16)
+        p.drawArc(QRectF(9.5, 7.5, 5.0, 5.0), 0, 360 * 16)
+        _fill(p, GREEN)
+        p.drawRoundedRect(QRectF(3.5, 19.2, 6.0, 2.6), 0.8, 0.8)
+        _fill(p, ORANGE)
+        p.drawRoundedRect(QRectF(10.0, 19.2, 5.0, 2.6), 0.8, 0.8)
+        _fill(p, "#dc2626")
+        p.drawRoundedRect(QRectF(15.5, 19.2, 5.0, 2.6), 0.8, 0.8)
+
     elif name == "draw_truss":
         _pen(p, GREEN, 2.2)
         p.drawLine(QPointF(5.5, 18.5), QPointF(18.5, 5.5))
