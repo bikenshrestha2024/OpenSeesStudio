@@ -9,12 +9,12 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
 
 from . import theme
 
-WIKI = "https://opensees.berkeley.edu/wiki/index.php/Main_Page"
-GETTING_STARTED = "https://opensees.berkeley.edu/wiki/index.php/Getting_Started"
+DOCS = "https://opensees.github.io/OpenSeesDocumentation/"
+OPENSEESPY = "https://openseespydoc.readthedocs.io/en/latest/"
 COMMAND_MANUAL = ("https://opensees.berkeley.edu/OpenSees/manuals/usermanual/"
                   "OpenSeesCommandLanguageManualJune2006.pdf")
-OPENSEESPY = "https://openseespydoc.readthedocs.io/en/latest/"
-DOCS = "https://opensees.github.io/OpenSeesDocumentation/"
+WIKI = DOCS
+GETTING_STARTED = OPENSEESPY
 
 FAQ_HTML = f"""
 <style>
@@ -112,11 +112,9 @@ returns the viewport.</p>
 
 <h2>Official OpenSees help</h2>
 <ul>
-<li><a href="{WIKI}">OpenSees Wiki</a></li>
-<li><a href="{GETTING_STARTED}">Getting Started with OpenSees</a></li>
+<li><a href="{DOCS}">OpenSees Documentation (Commands, Materials &amp; Elements)</a></li>
+<li><a href="{OPENSEESPY}">OpenSeesPy Documentation (Read the Docs)</a></li>
 <li><a href="{COMMAND_MANUAL}">OpenSees Command Language Manual (PDF)</a></li>
-<li><a href="{OPENSEESPY}">OpenSeesPy documentation</a></li>
-<li><a href="{DOCS}">OpenSees documentation (commands and materials)</a></li>
 </ul>
 """
 
@@ -140,10 +138,9 @@ class FaqDialog(QDialog):
         lay.addWidget(self.browser, 1)
 
         row = QHBoxLayout()
-        for label, url in (("OpenSees Wiki", WIKI),
-                           ("Getting Started", GETTING_STARTED),
-                           ("Command Manual", COMMAND_MANUAL),
-                           ("OpenSeesPy Docs", OPENSEESPY)):
+        for label, url in (("OpenSees Docs", DOCS),
+                           ("OpenSeesPy Docs", OPENSEESPY),
+                           ("Command Manual (PDF)", COMMAND_MANUAL)):
             button = QPushButton(label)
             button.clicked.connect(
                 lambda _checked=False, target=url:

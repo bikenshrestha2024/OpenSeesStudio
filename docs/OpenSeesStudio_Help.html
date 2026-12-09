@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>OpenSees Studio 1.0.31-alpha — User Manual</title>
+<style>
+  body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b;
+          display: flex; min-height: 100vh; background: #f8fafc; }
+  nav { width: 270px; flex-shrink: 0; background: #ffffff; border-right: 1px solid #d7e3f0;
+         padding: 16px; position: sticky; top: 0; height: 100vh; overflow-y: auto; box-sizing: border-box; }
+  nav h1 { font-size: 16px; color: #0b5187; margin: 0 0 4px 0; }
+  nav .ver { font-size: 11px; color: #64748b; margin-bottom: 12px; }
+  nav .cat { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #475569;
+              margin: 12px 0 4px 0; letter-spacing: 0.4px; }
+  nav ul { list-style: none; padding: 0; margin: 0; }
+  nav li { margin: 2px 0; }
+  nav a { display: block; padding: 3px 6px; border-radius: 4px; color: #1e3a5f;
+           text-decoration: none; font-size: 12.5px; }
+  nav a:hover { background: #e8f1fb; }
+  main { flex: 1; padding: 24px 36px; max-width: 920px; }
+  section { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px;
+             padding: 18px 22px; margin-bottom: 18px; }
+  .crumb { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.4px; }
+  h2 { color: #0b5187; font-size: 18px; margin: 2px 0 10px 0;
+        border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; }
+  h3 { color: #0b5187; font-size: 14px; margin: 14px 0 6px 0; }
+  p, li { font-size: 13.5px; line-height: 1.55; }
+  code { background: #eef3f8; padding: 1px 5px; border-radius: 3px;
+          font-family: Consolas, monospace; font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
+  th { background: #f1f5f9; color: #0b5187; }
+  a { color: #0f6fb8; }
+</style>
+</head>
+<body>
+<nav>
+  <h1>OpenSees Studio</h1>
+  <div class="ver">User Manual &middot; 1.0.31-alpha</div>
+  <div class='cat'>Getting Started</div><ul><li><a href='#overview'>Overview &amp; 3D Viewport</a></li><li><a href='#shortcuts'>Keyboard Shortcuts</a></li></ul><div class='cat'>Geometry &amp; Modeling</div><ul><li><a href='#nodes'>Creating &amp; Editing Nodes</a></li><li><a href='#elements'>Elements &amp; Draw Mode</a></li><li><a href='#wizards'>Structure Wizards</a></li><li><a href='#meshing'>Meshing, Subdivide &amp; Intersect</a></li><li><a href='#modify'>Copy, Move, Mirror &amp; Model Tables</a></li></ul><div class='cat'>Properties</div><ul><li><a href='#materials'>Material Library &amp; Templates</a></li><li><a href='#sections'>Section Properties &amp; Add/Modify Section</a></li><li><a href='#section_props'>Section Property Pro Calculator</a></li></ul><div class='cat'>Boundary &amp; Devices</div><ul><li><a href='#supports'>Nodal Supports &amp; Restraints</a></li><li><a href='#springs_constraints'>Point Springs, Rigid Links &amp; EqualDOF</a></li><li><a href='#devices'>Bearings, Isolators &amp; Dampers</a></li></ul><div class='cat'>Loads &amp; Live Load</div><ul><li><a href='#load_cases'>Load Cases, Loads &amp; Combinations</a></li><li><a href='#live_load'>Bridge Live Load, Vehicles &amp; Lanes</a></li></ul><div class='cat'>Analysis</div><ul><li><a href='#static_modal'>Static Analysis, Modal &amp; Model Check</a></li><li><a href='#pushover'>Nonlinear Pushover &amp; Plastic Hinges</a></li><li><a href='#moment_curvature'>Moment-Curvature &amp; CSA S6-19 P-M-M Interaction</a></li><li><a href='#dynamic'>Time History &amp; Response Spectrum</a></li></ul><div class='cat'>Results &amp; Design</div><ul><li><a href='#results'>Results Tables, Diagrams &amp; Reactions</a></li><li><a href='#steel_design'>CSA S6-19 Section 10 Steel Design</a></li><li><a href='#aluminum_design'>CSA S6-19 Section 17 Aluminum Design</a></li><li><a href='#concrete_design'>CSA S6-19 Section 8 Reinforced Concrete Design</a></li><li><a href='#timber_design'>CSA S6-19 Section 9 Timber Design</a></li></ul><div class='cat'>Scripting &amp; Automation</div><ul><li><a href='#scripting'>Script Console, Tcl I/O &amp; MCP Server</a></li></ul>
+  <div class="cat">External References</div>
+  <ul>
+    <li><a href="https://opensees.github.io/OpenSeesDocumentation/" target="_blank">OpenSees Documentation</a></li>
+    <li><a href="https://openseespydoc.readthedocs.io/en/latest/" target="_blank">OpenSeesPy Docs</a></li>
+    <li><a href="https://opensees.berkeley.edu/OpenSees/manuals/usermanual/OpenSeesCommandLanguageManualJune2006.pdf" target="_blank">Command Manual (PDF)</a></li>
+  </ul>
+</nav>
+<main>
+  <section id='overview'><div class='crumb'>Getting Started</div><h2>Overview &amp; 3D Viewport</h2>
+        <p><b>OpenSees Studio</b> is a 3D graphical modeler, structural analysis environment,
+        and CSA S6-19 design workspace powered by <b>OpenSeesPy</b>.</p>
+        <h3>Typical Workflow</h3>
+        <ol>
+          <li><b>Build geometry</b> using <a href="#wizards">Structure Wizards</a>,
+              <a href="#nodes">Nodes</a>, <a href="#elements">Elements / Draw Mode</a>,
+              or <a href="#meshing">Shell &amp; Solid Meshing</a>.</li>
+          <li><b>Define properties</b> in the <a href="#materials">Material Library</a>
+              and <a href="#sections">Section Properties</a> dialogs.</li>
+          <li><b>Assign restraints</b> via <a href="#supports">Supports</a>,
+              <a href="#springs_constraints">Springs / Rigid Links / EqualDOF</a>, or
+              <a href="#devices">Bearings &amp; Dampers</a>.</li>
+          <li><b>Apply loads</b> using <a href="#load_cases">Load Cases, Nodal/Element Loads &amp; Combinations</a>
+              or <a href="#live_load">Bridge Live Load</a>.</li>
+          <li><b>Solve</b> via <a href="#static_modal">Static / Modal Analysis</a>,
+              <a href="#pushover">Pushover</a>, or <a href="#dynamic">Time History / Response Spectrum</a>.</li>
+          <li><b>Inspect &amp; Design</b> using <a href="#results">Results &amp; Diagrams</a> and
+              CSA S6-19 <a href="#steel_design">Steel</a>, <a href="#aluminum_design">Aluminum</a>,
+              <a href="#concrete_design">Concrete</a>, and <a href="#timber_design">Timber</a> checks.</li>
+        </ol>
+        <h3>3D Viewport Navigation</h3>
+        <table>
+          <tr><th>Action</th><th>Mouse / Key</th></tr>
+          <tr><td>Select / Box-select</td><td>Left-click or Left-drag</td></tr>
+          <tr><td>Orbit 3D view</td><td>Right-drag or Shift + Left-drag</td></tr>
+          <tr><td>Pan view</td><td>Middle-drag (or Pan mode on quick view toolbar)</td></tr>
+          <tr><td>Zoom</td><td>Mouse wheel</td></tr>
+          <tr><td>Fit model</td><td>Fit button on vertical view toolbar</td></tr>
+        </table>
+        <h3>Units &amp; Model Lock</h3>
+        <ul>
+          <li>Models are stored internally in <b>kN, mm, tonne, s</b>. Switch display units
+              (e.g. <code>kN, m, kg/m³</code> or <code>kip, ft</code>) in the status bar at any time.</li>
+          <li>After analysis, the model is automatically <b>locked</b> so results stay consistent.
+              Press <b>Ctrl+L</b> (or click Unlock on the Results tab) to edit again.</li>
+        </ul>
+        </section><section id='shortcuts'><div class='crumb'>Getting Started</div><h2>Keyboard Shortcuts</h2>
+        <table>
+          <tr><th>Shortcut</th><th>Command</th></tr>
+          <tr><td><code>F1</code></td><td>Open context-aware User Manual (works inside any dialog)</td></tr>
+          <tr><td><code>N</code></td><td>Create Nodes dialog</td></tr>
+          <tr><td><code>E</code></td><td>Create Elements dialog</td></tr>
+          <tr><td><code>C</code></td><td>Copy / Move selected nodes and elements</td></tr>
+          <tr><td><code>M</code></td><td>Mirror selected geometry</td></tr>
+          <tr><td><code>S</code></td><td>Assign nodal Supports</td></tr>
+          <tr><td><code>L</code></td><td>Assign Nodal Loads</td></tr>
+          <tr><td><code>K</code></td><td>Edit Load Combinations</td></tr>
+          <tr><td><code>T</code></td><td>Open Model Tables spreadsheet editor</td></tr>
+          <tr><td><code>F5</code></td><td>Run Analysis (Static / Modal / Pushover / Dynamic)</td></tr>
+          <tr><td><code>F6</code></td><td>Run Modal Analysis</td></tr>
+          <tr><td><code>F7</code></td><td>Open Results Tables</td></tr>
+          <tr><td><code>Ctrl+L</code></td><td>Lock / Unlock model after analysis</td></tr>
+          <tr><td><code>Ctrl+A</code></td><td>Select all visible nodes or elements</td></tr>
+          <tr><td><code>Ctrl+Z / Ctrl+Y</code></td><td>Undo / Redo</td></tr>
+          <tr><td><code>Esc</code></td><td>Cancel active Draw / Orbit / Pan mode</td></tr>
+        </table>
+        </section><section id='nodes'><div class='crumb'>Geometry &amp; Modeling</div><h2>Creating &amp; Editing Nodes</h2>
+        <p>Open <b>Node/Element &gt; New Nodes</b> (shortcut <code>N</code>) to add one or more nodes.</p>
+        <ul>
+          <li>Enter coordinates <b>X, Y, Z</b> in the current display length unit.</li>
+          <li>Use <b>Number of nodes</b> with <b>&Delta;X, &Delta;Y, &Delta;Z</b> spacing to generate
+              a regularly spaced line of nodes in one step.</li>
+          <li>Node tags are assigned automatically. Existing nodes can be edited in bulk via
+              <a href="#modify">Model Tables (T)</a> or replicated with Copy/Move and Mirror.</li>
+        </ul>
+        </section><section id='elements'><div class='crumb'>Geometry &amp; Modeling</div><h2>Elements &amp; Draw Mode</h2>
+        <p>Create elements either via <b>Batch Element (E)</b> (select nodes first) or interactively
+        using <b>Draw Beam / Draw Truss / Draw Shell / Draw Solid</b> on the <b>Node/Element</b> tab.</p>
+        <h3>Supported Element Types</h3>
+        <ul>
+          <li><b>Beam (elasticBeamColumn)</b>: 2-node 3D linear-elastic frame member.</li>
+          <li><b>Truss / Tension-only / Compression-only / Cable (corotTruss)</b>: 2-node axial members.</li>
+          <li><b>Nonlinear Frame (forceBeamColumn / dispBeamColumn)</b>: 2-node fiber-section frame
+              with selectable integration (Lobatto, Legendre, NewtonCotes, Radau).</li>
+          <li><b>Shell (ShellMITC4, ShellDKGQ, ShellNLDKGQ, ShellDKGT, ShellNLDKGT)</b>: 4-node quad
+              or 3-node triangle plate/shell elements.</li>
+          <li><b>3D Solids (stdBrick, bbarBrick, SSPbrick, FourNodeTetrahedron)</b>: 8-node hexahedral
+              bricks or 4-node tetrahedra using <code>ElasticIsotropic</code>.</li>
+        </ul>
+        <h3>Beam Orientation (<code>vecxz</code>)</h3>
+        <p>By default, <b>Automatic</b> uses global <code>+Z</code> for horizontal/inclined members
+        and global <code>+X</code> for vertical columns. Uncheck Automatic to specify a custom
+        <code>vecxz</code> vector.</p>
+        <p>In <b>Draw Mode</b>, press <code>Backspace</code> to undo the last picked node, right-click
+        to finish a chain, or <code>Esc</code> to exit drawing.</p>
+        </section><section id='wizards'><div class='crumb'>Geometry &amp; Modeling</div><h2>Structure Wizards</h2>
+        <p>The <b>Structure</b> tab provides parametric generators for rapid model creation:</p>
+        <ul>
+          <li><b>2D Frame / 3D Frame</b>: Configurable bays, bay widths, storeys, storey heights,
+              base fixity, and member sections.</li>
+          <li><b>2D Truss / 3D Space Truss</b>: Warren/Pratt/Howe topologies with out-of-plane
+              restraints automatically applied for 2D trusses.</li>
+          <li><b>Multi-Span Girder Bridge</b>: Longitudinal spans, girder spacing, diaphragms,
+              deck slab/grillage, pier supports, and optional traffic lanes.</li>
+          <li><b>Solid Block</b>: Generates structured 3D brick (8-node) or tetrahedral (4-node)
+              solid meshes with base restraints.</li>
+        </ul>
+        </section><section id='meshing'><div class='crumb'>Geometry &amp; Modeling</div><h2>Meshing, Subdivide &amp; Intersect</h2>
+        <h3>Shell Meshing</h3>
+        <p>Open <b>Node/Element &gt; Mesh Shell</b> to mesh selected shells or create a new
+        rectangular patch in the XY, XZ, or YZ plane using:</p>
+        <ul>
+          <li><b>Structured Quad (OpenSees <code>block2D</code>)</b>: <code>nx &times; ny</code> quad grid.</li>
+          <li><b>Mapped Quad (<code>mesh('quad')</code>)</b> or <b>Unstructured Tri (<code>mesh('tri')</code>)</b>: target mesh size.</li>
+          <li><b>Structured Tri</b>: Diagonal-split triangular mesh.</li>
+        </ul>
+        <h3>Solid Meshing</h3>
+        <p>Open <b>Node/Element &gt; Mesh Solid</b> to generate structured brick blocks
+        (<code>block3D</code>) or refine existing bricks into 5-tet (Kuhn), 6-tet (Freudenthal),
+        or 1&rarr;8 tetrahedral refinements.</p>
+        <h3>Subdivide &amp; Intersect</h3>
+        <ul>
+          <li><b>Subdivide</b>: Splits selected 2-node beams/trusses into equal segments and carries
+              element loads onto the new segments.</li>
+          <li><b>Intersect</b>: Finds 3D crossing frame elements and inserts shared intersection nodes
+              so members connect properly.</li>
+        </ul>
+        </section><section id='modify'><div class='crumb'>Geometry &amp; Modeling</div><h2>Copy, Move, Mirror &amp; Model Tables</h2>
+        <ul>
+          <li><b>Copy / Move (C)</b>: Translate selected nodes (and optionally connected elements)
+              by <code>(&Delta;X, &Delta;Y, &Delta;Z)</code> for any number of repetitions.</li>
+          <li><b>Mirror (M)</b>: Reflect selected geometry across an XY, XZ, or YZ plane at a
+              chosen coordinate offset.</li>
+          <li><b>Model Tables (T)</b>: Edit every node, support, material, section, element,
+              load case, nodal load, element load, and combination in a tabbed spreadsheet with
+              <code>Ctrl+C</code> / <code>Ctrl+V</code> clipboard support.</li>
+        </ul>
+        </section><section id='materials'><div class='crumb'>Properties</div><h2>Material Library &amp; Templates</h2>
+        <p>Open <b>Properties &gt; Materials</b> to manage structural materials.</p>
+        <h3>Adding a Material</h3>
+        <p>Click <b>New</b> and select a template from the dropdown menu. Only the properties
+        relevant to that material type are displayed:</p>
+        <ul>
+          <li><b>Steel</b>: <code>E = 200 GPa</code>, <code>&nu; = 0.30</code>, auto-calculated
+              <code>G = E / 2(1+&nu;)</code>, density <code>7850 kg/m³</code>, <code>fy = 350 MPa</code>,
+              <code>fu = 480 MPa</code>. Supports <code>Elastic</code>, <code>ElasticPP</code>, and <code>Steel02</code>.</li>
+          <li><b>Concrete</b>: <code>f'c = 35 MPa</code>, <code>Ec</code>, <code>&nu; = 0.20</code>,
+              auto <code>G</code>, density <code>2400 kg/m³</code>, cracking strength <code>fcr</code>,
+              and <code>Concrete02</code> stress-strain parameters (<code>&epsilon;c0, f'cu, &epsilon;U</code>).</li>
+          <li><b>Aluminum</b>: <code>E = 70 GPa</code>, <code>&nu; = 0.33</code>, density <code>2700 kg/m³</code>,
+              CSA S6-19 Table 17.2 alloy preset selector (6061-T6, 6082-T6, 5083-H116, etc.),
+              <code>Fy, Fu</code>, welded HAZ <code>Fwy, Fwu</code>, and heat-treated flag.</li>
+          <li><b>Timber</b>: CSA S6-19 Tables 9.16&ndash;9.20 preset selector (Sawn Lumber, Glulam, SCL, Round Pile),
+              <code>E50</code>, auto <code>G = 0.065&middot;E50</code> (Cl. 9.7.4), density <code>kg/m³</code>,
+              and specified strengths (<code>fb+, fb-, fv, fc, fcp, ft, E05</code>).</li>
+          <li><b>Rebar</b>: <code>Es = 200 GPa</code>, <code>fy = 400 MPa</code>, <code>fu = 540 MPa</code>,
+              <code>Steel02</code> hardening ratio <code>b</code>, and ultimate strain <code>&epsilon;su</code>.</li>
+          <li><b>Custom</b>: General editable material with steel-like inputs (<code>E, &nu;, G, &rho;, fy, fu</code>).</li>
+        </ul>
+        <p>All density values are displayed in <b>kg/m³</b> (or <code>kg/&lt;length&gt;³</code>) and
+        converted automatically to OpenSees internal units.</p>
+        </section><section id='sections'><div class='crumb'>Properties</div><h2>Section Properties &amp; Add/Modify Section</h2>
+        <p>Open <b>Properties &gt; Sections</b> to view all sections currently defined in the model
+        together with a live dimensioned cross-section preview and computed properties.</p>
+        <h3>Manager Actions</h3>
+        <ul>
+          <li><b>Add...</b>: Opens the <b>Add Section</b> popup window. Click <b>Apply</b> to add
+              multiple sections without closing, or <b>OK</b> to add and close.</li>
+          <li><b>Modify...</b> (or double-click any row): Edits the selected section in place.</li>
+          <li><b>Copy / Delete</b>: Duplicates or removes unused sections.</li>
+        </ul>
+        <h3>Section Editor Tabs</h3>
+        <ul>
+          <li><b>Standard (DB)</b>: Choose a database (<b>CISC</b> or <b>AISC</b>), select a section
+              type (<code>W, HP, M, S, HSS Rect, HSS Sq, HSS Rnd, PIPE</code>), and pick or type
+              a designation in the searchable dropdown. Published <code>A, Iy, Iz, J</code> and
+              dimensions are loaded automatically.</li>
+          <li><b>Custom (User)</b>: Choose a parametric shape (<code>I/H, Rectangular HSS/Box,
+              Round HSS/Pipe, Solid Rectangle, Solid Circle, T, L, Hollow Dodecagon, Hexagon,
+              Octagon</code>) and enter only its relevant dimensions. Properties recalculate live.</li>
+          <li><b>Value (General)</b>: Enter <code>A, Iy, Iz, J</code> directly for arbitrary or
+              composite sections.</li>
+        </ul>
+        </section><section id='section_props'><div class='crumb'>Properties</div><h2>Section Property Pro Calculator</h2>
+        <p>Open <b>Tools &gt; Section Property Pro</b> to compute exact geometric properties
+        (<code>A, cx, cy, Ix, Iy, Ixy, principal inertias, S, r, J</code>) for arbitrary
+        multi-polygon or hollow cross-sections.</p>
+        <ul>
+          <li>Build from presets (I, Box, Pipe, Hollow Dodecagon, T, L, Channel, Bridge Box Girder)
+              or enter outer/inner polygon vertex coordinates.</li>
+          <li>Click <b>Transfer to Model</b> to add the computed section directly into the project
+              Section Library with its polygon outline preserved for 3D extrusion.</li>
+        </ul>
+        </section><section id='supports'><div class='crumb'>Boundary &amp; Devices</div><h2>Nodal Supports &amp; Restraints</h2>
+        <p>Select one or more nodes and open <b>Boundary &gt; Supports</b> (shortcut <code>S</code>).</p>
+        <ul>
+          <li>Choose quick presets (<b>Fixed</b>, <b>Pinned</b>, <b>Roller</b>, <b>Free</b>) or
+              toggle individual DOFs (<code>UX, UY, UZ, RX, RY, RZ</code>).</li>
+          <li>You can also drag support presets from the left Model Tree directly onto selected nodes.</li>
+          <li>For 2D models in 3D space, restrain out-of-plane translations and rotations so the
+              stiffness matrix is non-singular.</li>
+        </ul>
+        </section><section id='springs_constraints'><div class='crumb'>Boundary &amp; Devices</div><h2>Point Springs, Rigid Links &amp; EqualDOF</h2>
+        <ul>
+          <li><b>Point Springs</b>: Attach linear stiffnesses (<code>kx..krz</code>) or multilinear
+              backbone force-displacement curves to selected nodes.</li>
+          <li><b>Rigid Links / EqualDOF / Diaphragms</b>: Couple master and slave nodes via
+              <code>rigidLink</code> (beam or bar) or <code>equalDOF</code> constraints on selected DOFs.</li>
+        </ul>
+        </section><section id='devices'><div class='crumb'>Boundary &amp; Devices</div><h2>Bearings, Isolators &amp; Dampers</h2>
+        <p>Open <b>Boundary &gt; Devices</b> to insert structural bearings, seismic isolators
+        (Lead-Rubber / Elastomeric), or viscous/hysteretic dampers between pairs of nodes.</p>
+        <p>Specify vertical stiffness, horizontal yield/post-yield properties or damping coefficients,
+        and primary shear/axial direction.</p>
+        </section><section id='load_cases'><div class='crumb'>Loads &amp; Live Load</div><h2>Load Cases, Loads &amp; Combinations</h2>
+        <ul>
+          <li><b>Load Cases</b>: Create Dead, Live, Wind, Seismic, or Other load cases. The active
+              case is shown in the status bar and controls which loads are drawn in the viewport.</li>
+          <li><b>Nodal Loads (L)</b>: Apply concentrated forces (<code>FX, FY, FZ</code>) and
+              moments (<code>MX, MY, MZ</code>) to selected nodes.</li>
+          <li><b>Element Loads</b>: Apply uniform distributed loads or point loads along selected
+              frame members in Global or Local directions.</li>
+          <li><b>Self Weight</b>: Assign gravity multipliers (e.g. <code>-1.0</code> in Global Z)
+              to a load case; computed from material density and section area using <code>g = 9806.65 mm/s²</code>.</li>
+          <li><b>Load Combinations (K)</b>: Combine load cases with linear factors, or auto-generate
+              CSA S6-19 ULS/SLS combinations inside the design dialogs.</li>
+        </ul>
+        </section><section id='live_load'><div class='crumb'>Loads &amp; Live Load</div><h2>Bridge Live Load, Vehicles &amp; Lanes</h2>
+        <p>Use the <b>Load</b> tab to run CSA S6-19 moving-truck bridge live-load analyses:</p>
+        <ol>
+          <li><b>Vehicles</b>: Use built-in <b>CL-625</b> / <b>BCL-625</b> trucks or define custom
+              axle loads and spacings.</li>
+          <li><b>Lanes</b>: Define straight or multi-point traffic lanes from coordinates, selected
+              nodes, or an element chain, with optional lateral offset.</li>
+          <li><b>Live Load Case / Envelopes</b>: Sweeps the vehicle + lane UDL across the spans with
+              Dynamic Load Allowance (DLA) and plots max/min moment, shear, and reaction envelopes.</li>
+        </ol>
+        </section><section id='static_modal'><div class='crumb'>Analysis</div><h2>Static Analysis, Modal &amp; Model Check</h2>
+        <ul>
+          <li><b>Model Check</b>: Verifies connectivity, orphan nodes, missing material/section
+              references, supports, and load definitions before running OpenSees.</li>
+          <li><b>Static Analysis (F5)</b>: Solves any load case or combination. Displacements,
+              support reactions, element end forces, and solid stresses are stored for post-processing.</li>
+          <li><b>Modal Analysis (F6)</b>: Computes natural periods, frequencies, modal mass
+              participation ratios, and interactive animated mode shapes. Requires non-zero
+              material density so lumped nodal masses are generated.</li>
+        </ul>
+        </section><section id='pushover'><div class='crumb'>Analysis</div><h2>Nonlinear Pushover &amp; Plastic Hinges</h2>
+        <ol>
+          <li><b>Define Hinges</b> (<b>Pushover &gt; Define Hinges</b>): Choose from 17 OpenSees
+              uniaxial hysteresis models (<code>Steel02</code>, <code>Concrete02</code>,
+              <code>Hysteretic</code>, <code>Pinching4</code>, <code>BoucWen</code>,
+              <code>MomentBackbone</code>, etc.) or generate a backbone from
+              <a href="#moment_curvature">Moment-Curvature</a>.</li>
+          <li><b>Assign Hinges</b>: Attach hinge definitions to beam/column ends with plastic hinge length <code>Lp</code>.</li>
+          <li><b>Run Pushover</b>: Specify gravity load case, lateral load pattern, control node/DOF,
+              target displacement, and step size to obtain the base-shear vs. roof-displacement capacity curve.</li>
+        </ol>
+        </section><section id='moment_curvature'><div class='crumb'>Analysis</div><h2>Moment-Curvature &amp; CSA S6-19 P-M-M Interaction</h2>
+        <p>Open <b>Tools &gt; Moment-Curvature</b> to analyze rectangular or circular reinforced
+        concrete sections:</p>
+        <ul>
+          <li><b>Moment-Curvature tab</b>: Integrates Mander confined/unconfined concrete and Park
+              steel fibers under axial load <code>P</code>, yielding M-&phi; curves, ductility, and
+              an idealized trilinear hinge backbone ready to save into the Hinge Library.</li>
+          <li><b>P-M Interaction (CSA S6-19) tab</b>: Computes factored axial-moment interaction
+              envelopes (<code>&phi;c = 0.75, &phi;s = 0.90</code>, Cl. 8.8.5.6 axial caps
+              <code>0.75 Po</code> tied / <code>0.80 Po</code> spiral) for strong/weak axes and
+              evaluates biaxial <code>(Pf, Mfx, Mfy)</code> D/C ratios.</li>
+        </ul>
+        </section><section id='dynamic'><div class='crumb'>Analysis</div><h2>Time History &amp; Response Spectrum</h2>
+        <ul>
+          <li><b>Ground Motions</b>: Load PEER NGA/AT2 records, two-column time-acceleration files,
+              or single-column records, preview time histories, and compute 5%-damped elastic
+              response spectra.</li>
+          <li><b>Time History</b>: Configure directional scale factors, Rayleigh damping, Newmark
+              integration step, and review peak responses and step-by-step animation.</li>
+          <li><b>Response Spectrum</b>: Define a design spectrum (or pick a ground-motion spectrum),
+              choose <b>SRSS</b> or <b>CQC</b> modal combination, and inspect combined forces and
+              displacements.</li>
+        </ul>
+        </section><section id='results'><div class='crumb'>Results &amp; Design</div><h2>Results Tables, Diagrams &amp; Reactions</h2>
+        <ul>
+          <li><b>Deformed Shape</b>: Toggle amplified displacement overlays and nodal displacement labels.</li>
+          <li><b>Beam Force Diagrams</b>: Plot filled diagrams for <code>Fx, Vy, Vz, Mx, My, Mz</code>
+              along frame elements with value labels.</li>
+          <li><b>Support Reactions</b>: Display world-scaled directional reaction arrows
+              (<code>Fx, Fy, Fz, Fxyz, Mx, My, Mz, Mxyz</code>) with legend overlay.</li>
+          <li><b>Results Tables (F7)</b>: Unified tables for Displacements, Reactions, Element Forces,
+              Solid Stresses, and Modal Periods with one-click CSV export.</li>
+        </ul>
+        </section><section id='steel_design'><div class='crumb'>Results &amp; Design</div><h2>CSA S6-19 Section 10 Steel Design</h2>
+        <p>Open <b>Results / Tools &gt; Steel Design (S6-19)</b> to evaluate steel frame members
+        to <b>CSA S6-19 Section 10</b>:</p>
+        <ul>
+          <li>Automatic Class 1&ndash;4 section classification (including Class 4 effective flange/web
+              reductions and Hollow Dodecagon poles).</li>
+          <li>Axial tension (Cl. 10.8), flexural/torsional compression buckling (Cl. 10.9), braced
+              and unbraced LTB flexure with &omega;<sub>2</sub> (Cl. 10.10), shear buckling (Cl. 10.10.5),
+              and beam-column interaction (Cl. 10.9.4).</li>
+          <li>Color-coded viewport <b>D/C</b> overlays and right-click HTML design reports per element.</li>
+        </ul>
+        </section><section id='aluminum_design'><div class='crumb'>Results &amp; Design</div><h2>CSA S6-19 Section 17 Aluminum Design</h2>
+        <p>Open <b>Results / Tools &gt; Aluminum Design (S6-19)</b> for <b>CSA S6-19 Section 17</b>
+        wrought aluminum member checks:</p>
+        <ul>
+          <li>Built-in Table 17.2 alloy-temper catalog (6061-T6, 6082-T6, 6063-T6, 5083-H116, etc.)
+              with Cl. 17.5.7 resistance factors (<code>&phi;y = 0.90, &phi;u = 0.75</code>).</li>
+          <li>Heat-affected zone (HAZ) weld reductions (unwelded, transverse ends/interior,
+              longitudinal welds) and local buckling / effective thickness (Cl. 17.8&ndash;17.9).</li>
+          <li>Tension, compression, braced/LTB flexure, web/tube shear, and combined axial + bending
+              with shear amplification (Cl. 17.10&ndash;17.14).</li>
+        </ul>
+        </section><section id='concrete_design'><div class='crumb'>Results &amp; Design</div><h2>CSA S6-19 Section 8 Reinforced Concrete Design</h2>
+        <p>Open <b>Results / Tools &gt; Concrete Design (S6-19)</b> for <b>CSA S6-19 Section 8</b>
+        reinforced concrete beam and column checks:</p>
+        <ul>
+          <li><b>Beams</b>: Flexural resistance <code>Mr</code>, ductility/cracking checks
+              (Cl. 8.8.3&ndash;8.8.4), and General / Simplified MCFT shear design (Cl. 8.9.3).</li>
+          <li><b>Columns</b>: Full 3D <b>P-M-M</b> interaction surface (Cl. 8.8.5), axial caps
+              (<code>0.75 Po</code> tied / <code>0.80 Po</code> spiral), slenderness magnification,
+              and transverse shear resistance.</li>
+          <li>Color-coded D/C overlays and detailed per-element HTML reports.</li>
+        </ul>
+        </section><section id='timber_design'><div class='crumb'>Results &amp; Design</div><h2>CSA S6-19 Section 9 Timber Design</h2>
+        <p>Open <b>Results / Tools &gt; Timber Design (S6-19)</b> for <b>CSA S6-19 Section 9</b>
+        checks on Sawn Lumber, Glulam, Structural Composite Lumber (SCL), and Round Piles:</p>
+        <ul>
+          <li>Tables 9.16&ndash;9.20 specified strengths with automatic modification factors
+              (<code>KD, KS, KT, Km, KZ, KL</code>).</li>
+          <li>Flexure with lateral stability <code>KL</code> (Cl. 9.6), shear including Glulam
+              5th-power integral shear <code>Vf</code> (Cl. 9.7), axial compression &amp; tension
+              (Cl. 9.8&ndash;9.9), and perpendicular/inclined Hankinson bearing (Cl. 9.10).</li>
+        </ul>
+        </section><section id='scripting'><div class='crumb'>Scripting &amp; Automation</div><h2>Script Console, Tcl I/O &amp; MCP Server</h2>
+        <ul>
+          <li><b>Script Console</b> (<b>Tools &gt; Script Console</b>): Run OpenSeesPy Python or
+              OpenSees Tcl scripts directly and optionally capture the generated model into the
+              3D viewport.</li>
+          <li><b>Export / Import Tcl</b>: Exchange OpenSees Tcl model scripts with external workflows.</li>
+          <li><b>MCP AI Server</b>: The bundled <code>mcp/OpenSeesStudioMCP.exe</code> exposes
+              107 Model Context Protocol tools for building models, running analyses, executing
+              CSA S6-19 design checks, and controlling a live Studio GUI via <code>--bridge</code>.</li>
+        </ul>
+        </section>
+</main>
+</body>
+</html>

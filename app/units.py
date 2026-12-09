@@ -61,7 +61,7 @@ class Units:
         return v / (self._lb ** 4)
 
     def density(self, v: float) -> float:
-        return v * (self._lb ** 3)
+        return v * 1000.0 * (self._lb ** 3)
 
     # ---------------------------------------------------------- view -> base
     def force_base(self, v: float) -> float:
@@ -86,7 +86,7 @@ class Units:
         return v * (self._lb ** 4)
 
     def density_base(self, v: float) -> float:
-        return v / (self._lb ** 3)
+        return v / (1000.0 * (self._lb ** 3))
 
     # ---------------------------------------------------------------- labels
     @property
@@ -124,7 +124,7 @@ class Units:
 
     @property
     def density_unit(self) -> str:
-        return f"t/{self.length_name}³"
+        return f"kg/{self.length_name}³"
 
     def label(self) -> str:
         return f"{self.force_name} · {self.length_name} · t · s"

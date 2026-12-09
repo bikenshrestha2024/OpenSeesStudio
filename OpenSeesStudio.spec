@@ -12,6 +12,7 @@ hidden = [
     "app.concrete_design",
     "app.console",
     "app.design_dialogs",
+    "app.help_dialog",
     "app.scriptmodel",
     "app.steel_design",
     "app.steel_design_dialog",

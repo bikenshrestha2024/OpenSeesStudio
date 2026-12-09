@@ -1,7 +1,7 @@
 ; Inno Setup script for OpenSees Studio
 
 #define MyAppName "OpenSees Studio"
-#define MyAppVersion "1.0.30-alpha"
+#define MyAppVersion "1.0.31-alpha"
 #define MyAppPublisher "OpenSees Studio"
 #define MyAppExeName "OpenSeesStudio.exe"
 
@@ -38,6 +38,7 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 [Files]
 Source: "..\dist\OpenSeesStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\OpenSeesStudio_Help.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\DISCLAIMER.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -49,7 +50,7 @@ Source: "..\packaging\mcp-config-example.json"; DestDir: "{app}\mcp"; Flags: ign
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\OpenSees Studio Help"; Filename: "{app}\README.md"
+Name: "{group}\OpenSees Studio Help"; Filename: "{app}\OpenSeesStudio_Help.html"
 Name: "{group}\License"; Filename: "{app}\LICENSE.txt"
 Name: "{group}\Research-use disclaimer"; Filename: "{app}\DISCLAIMER.md"
 Name: "{group}\Third-party notices"; Filename: "{app}\THIRD_PARTY_NOTICES.md"

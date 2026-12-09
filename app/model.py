@@ -199,13 +199,14 @@ class Lane:
 
 
 MATERIAL_KINDS = ("Elastic", "ElasticPP", "Steel02", "Concrete02", "Timber")
-MATERIAL_CATEGORIES = ("Steel", "Concrete", "Aluminum", "Timber", "Rebar")
+MATERIAL_CATEGORIES = ("Steel", "Concrete", "Aluminum", "Timber", "Rebar", "Custom")
 CATEGORY_OPENSEES_KINDS: Dict[str, Tuple[str, ...]] = {
     "Steel": ("Elastic", "ElasticPP", "Steel02"),
     "Concrete": ("Elastic", "Concrete02"),
     "Aluminum": ("Elastic", "ElasticPP", "Steel02"),
     "Timber": ("Timber",),
     "Rebar": ("Steel02", "ElasticPP", "Elastic"),
+    "Custom": ("Elastic", "ElasticPP", "Steel02"),
 }
 
 
@@ -433,6 +434,16 @@ def apply_material_template(m: Material, category: str,
         m.fu = 0.540
         m.b = 0.01
         m.eps_su = 0.10
+    elif cat == "Custom":
+        if rename:
+            m.name = f"Custom Material {m.tag}"
+        m.kind = "Elastic"
+        m.E = 200.0
+        m.nu = 0.30
+        m.rho = 7.85e-9
+        m.fy = 0.350
+        m.fu = 0.480
+        m.b = 0.01
     return m
 
 

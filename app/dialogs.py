@@ -25,12 +25,12 @@ from .hinge_catalog import (MATERIALS as HINGE_MATERIALS,
                             image_path as hinge_image)
 from .model import (BRICK_KINDS, CATEGORY_OPENSEES_KINDS, COMBINATION_KINDS,
                     ELEMENT_KINDS, LOADCASE_KINDS, LOAD_DIRECTIONS,
-                    MATERIAL_CATEGORIES, MATERIAL_KINDS,
+                    MATERIAL_KINDS,
                     SECTION_SHAPES, SHAPE_LABELS, SHELL_LABELS,
                     SHELL_QUAD_TYPES, SHELL_TRI_TYPES, SHELL_TYPES,
                     SOLID_KINDS, SOLID_LABELS, TET_KINDS,
                     Element, LoadCase, LoadCombination, Material, Project,
-                    Section, TimeHistoryCase, apply_material_template,
+                    Section, TimeHistoryCase,
                     create_material_template, fmt)
 from .units import UNITS
 
@@ -800,6 +800,7 @@ class MaterialDialog(BaseDialog):
             ("Aluminum  (6061-T6, Fy = 240 MPa, E = 70 GPa)", "Aluminum"),
             ("Timber  (CSA S6-19 D.Fir-L No. 1)", "Timber"),
             ("Rebar  (400W, fy = 400 MPa, fu = 540 MPa)", "Rebar"),
+            ("Custom  (User-defined properties)", "Custom"),
         ):
             act = self.add_menu.addAction(label)
             act.setData(cat)
@@ -818,8 +819,8 @@ class MaterialDialog(BaseDialog):
         self._form = form
 
         self.name = QLineEdit()
-        self.category = QComboBox()
-        self.category.addItems(MATERIAL_CATEGORIES)
+        self.category_label = QLabel("Steel")
+        self.category_label.setStyleSheet(f"font-weight: 600; color: {theme.ACCENT_DARK};")
         self.kind = QComboBox()
         self.kind.addItems(MATERIAL_KINDS)
 
@@ -827,14 +828,6 @@ class MaterialDialog(BaseDialog):
                        UNITS.stress_unit)
         self.E = spin(UNITS.stress(200.0), 0, 1e18, 2, UNITS.stress(10.0),
                       UNITS.stress_unit)
-        self._auto_ec_btn = QPushButton("4500√f'c")
-        self._auto_ec_btn.setToolTip("Compute Ec = 4500√f'c and fcr = 0.4√f'c (CSA S6-19)")
-        self._auto_ec_btn.setFixedWidth(78)
-        self._auto_ec_btn.clicked.connect(self._calc_concrete_ec)
-        self._e_row = QHBoxLayout()
-        self._e_row.setContentsMargins(0, 0, 0, 0)
-        self._e_row.addWidget(self.E, 1)
-        self._e_row.addWidget(self._auto_ec_btn)
 
         self.nu = spin(0.30, 0.0, 0.499, 2, 0.01)
         self.G_display = QLineEdit()
@@ -843,9 +836,9 @@ class MaterialDialog(BaseDialog):
             f"background: #f3f5f8; color: {theme.MUTED};"
         )
         rho_value = UNITS.density(7.85e-9)
-        rho_decimals = 2 if abs(rho_value) >= 0.01 else 12
+        rho_decimals = 2 if abs(rho_value) >= 0.01 else 9
         self.rho = spin(rho_value, 0, UNITS.density(1e-3), rho_decimals,
-                        UNITS.density(1e-9), UNITS.density_unit)
+                        UNITS.density(1e-10), UNITS.density_unit)
 
         self.fy = spin(UNITS.stress(0.350), 0, 1e18, 2, UNITS.stress(0.01),
                        UNITS.stress_unit)
@@ -866,10 +859,10 @@ class MaterialDialog(BaseDialog):
         self._fu_label = QLabel("Ultimate strength fu")
 
         form.addRow("Name", self.name)
-        form.addRow("Material", self.category)
+        form.addRow("Material", self.category_label)
         form.addRow("OpenSees model", self.kind)
         form.addRow("Compressive strength f'c", self.fc)
-        form.addRow(self._e_label, self._e_row)
+        form.addRow(self._e_label, self.E)
         form.addRow("Poisson's ratio ν", self.nu)
         form.addRow("Shear modulus G (auto)", self.G_display)
         form.addRow("Density ρ", self.rho)
@@ -960,7 +953,7 @@ class MaterialDialog(BaseDialog):
 
         right.addStretch(1)
         right.addWidget(hint(f"Display units: {UNITS.force_name}, {UNITS.length_name}, "
-                             f"tonne. Model values are stored in kN, mm, tonne. "
+                             f"kg (density in {UNITS.density_unit}). Model values are stored in kN, mm, tonne. "
                              f"Self weight uses g = 9806.65 mm/s²."))
         row.addLayout(right, 2)
         self.body.addLayout(row)
@@ -974,7 +967,6 @@ class MaterialDialog(BaseDialog):
                   self.t_fc, self.t_fcp, self.t_ft, self.t_E05):
             w.valueChanged.connect(self._store)
         self.al_heat_treated.toggled.connect(self._store)
-        self.category.currentIndexChanged.connect(self._category_changed)
         self.kind.currentIndexChanged.connect(self._kind_changed)
 
         self._reload()
@@ -1009,9 +1001,7 @@ class MaterialDialog(BaseDialog):
             self.name.blockSignals(True)
             self.name.setText(m.name)
             self.name.blockSignals(False)
-            self.category.blockSignals(True)
-            self.category.setCurrentText(cat)
-            self.category.blockSignals(False)
+            self.category_label.setText(cat)
             self._populate_kind_combo(cat, m.kind)
             for w, v in (
                 (self.E, UNITS.stress(m.E)),
@@ -1072,29 +1062,10 @@ class MaterialDialog(BaseDialog):
         self.timber_preset.setCurrentIndex(matched)
         self.timber_preset.blockSignals(False)
 
-    def _category_changed(self, *_args) -> None:
-        if self.current is None:
-            return
-        cat = self.category.currentText()
-        if cat != self.current.effective_category():
-            apply_material_template(self.current, cat, rename=False)
-            self._select(self.list.currentRow())
-            return
-        self._store()
-        self._sync_fields()
-        self._update_auto_g()
-
     def _kind_changed(self, *_args) -> None:
         self._store()
         self._sync_fields()
         self._update_auto_g()
-
-    def _calc_concrete_ec(self) -> None:
-        fc_mpa = max(abs(UNITS.stress_base(self.fc.value())) * 1000.0, 1.0)
-        ec_kn_mm2 = 4500.0 * math.sqrt(fc_mpa) * 1e-3
-        fcr_kn_mm2 = 0.4 * math.sqrt(fc_mpa) * 1e-3
-        self.E.setValue(UNITS.stress(ec_kn_mm2))
-        self.ft.setValue(UNITS.stress(fcr_kn_mm2))
 
     def _apply_aluminum_preset(self) -> None:
         if not self.current:
@@ -1134,7 +1105,7 @@ class MaterialDialog(BaseDialog):
             self.list.item(row).setText(f"{self.current.tag}   {self.current.name}")
 
     def _update_auto_g(self) -> None:
-        cat = self.category.currentText()
+        cat = self.current.effective_category() if self.current else "Steel"
         e_base = UNITS.stress_base(self.E.value())
         if cat == "Timber":
             g_base = 0.065 * e_base
@@ -1146,7 +1117,7 @@ class MaterialDialog(BaseDialog):
         self.G_display.setText(f"{UNITS.stress(g_base):,.2f} {UNITS.stress_unit}   ({formula})")
 
     def _sync_fields(self) -> None:
-        cat = self.category.currentText()
+        cat = self.current.effective_category() if self.current else "Steel"
         k = self.kind.currentText()
 
         is_steel = (cat == "Steel")
@@ -1154,7 +1125,8 @@ class MaterialDialog(BaseDialog):
         is_alum = (cat == "Aluminum")
         is_timber = (cat == "Timber")
         is_rebar = (cat == "Rebar")
-        is_metal = is_steel or is_alum or is_rebar
+        is_custom = (cat == "Custom")
+        is_metal = is_steel or is_alum or is_rebar or is_custom
 
         if is_conc:
             self._e_label.setText("Modulus Ec")
@@ -1172,12 +1144,10 @@ class MaterialDialog(BaseDialog):
             self._fy_label.setText("Yield strength fy")
             self._fu_label.setText("Ultimate strength fu")
 
-        self._auto_ec_btn.setVisible(is_conc)
-
         f = self._form
         f.setRowVisible(self.kind, not is_timber)
         f.setRowVisible(self.fc, is_conc)
-        f.setRowVisible(self._e_row, True)
+        f.setRowVisible(self.E, True)
         f.setRowVisible(self.nu, not is_timber)
         f.setRowVisible(self.G_display, True)
         f.setRowVisible(self.rho, True)
@@ -1197,14 +1167,14 @@ class MaterialDialog(BaseDialog):
         if not self.current:
             return
         m = self.current
-        cat = self.category.currentText()
+        cat = m.effective_category()
         m.name = self.name.text() or "Material"
         m.category = cat
         m.kind = self.kind.currentText() or CATEGORY_OPENSEES_KINDS.get(cat, ("Elastic",))[0]
         m.E = UNITS.stress_base(self.E.value())
         m.nu = self.nu.value()
         m.rho = UNITS.density_base(self.rho.value())
-        if cat in ("Steel", "Aluminum", "Rebar"):
+        if cat in ("Steel", "Aluminum", "Rebar", "Custom"):
             m.fy = UNITS.stress_base(self.fy.value())
             m.fu = UNITS.stress_base(self.fu.value())
             m.b = self.b.value()
@@ -1496,7 +1466,7 @@ class SectionEditorDialog(BaseDialog):
         self.props.setWordWrap(True)
         right.addWidget(self.props, 1)
         right.addWidget(hint("A, Iy, Iz and J are passed to the OpenSees solver. "
-                             "Unit mass assumes steel density 7.85 t/m³."))
+                             "Unit mass assumes steel density 7850 kg/m³."))
         split.addLayout(right, 2)
         self.body.addLayout(split, 1)
 

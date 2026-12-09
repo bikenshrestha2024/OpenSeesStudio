@@ -2021,8 +2021,9 @@ mdlg = MaterialDialog(win.project, win)
 mdlg.show()
 app.processEvents()
 menu_cats = [a.data() for a in mdlg.add_menu.actions()]
-check("MaterialDialog New menu has all 5 templates",
-      menu_cats == ["Steel", "Concrete", "Aluminum", "Timber", "Rebar"],
+check("MaterialDialog New menu has all 6 templates & no redundant Material dropdown",
+      menu_cats == ["Steel", "Concrete", "Aluminum", "Timber", "Rebar", "Custom"]
+      and not hasattr(mdlg, "category"),
       f"got {menu_cats}")
 
 # Steel template: fy=350 MPa, fu=480 MPa, E=200 GPa, auto G, no fc shown
@@ -2033,6 +2034,8 @@ check("MaterialDialog Steel defaults & hides concrete/timber fields",
       and abs(mdlg.current.fy - 0.350) < 1e-6
       and abs(mdlg.current.fu - 0.480) < 1e-6
       and abs(mdlg.current.E - 200.0) < 1e-6
+      and mdlg.rho.suffix().strip().startswith("kg/")
+      and abs(mdlg.rho.value() - UNITS.density(7.85e-9)) < 1e-3
       and mdlg.fy.isVisible() and mdlg.fu.isVisible()
       and mdlg.nu.isVisible() and mdlg.G_display.isVisible()
       and not mdlg.fc.isVisible() and not mdlg.epsc0.isVisible()
@@ -2052,7 +2055,7 @@ check("MaterialDialog Concrete shows fc'/Ec & hides steel fields",
       mdlg.current is not None and mdlg.current.effective_category() == "Concrete"
       and abs(mdlg.current.fc - 0.035) < 1e-6
       and mdlg.fc.isVisible() and mdlg.ft.isVisible()
-      and mdlg.epsc0.isVisible() and mdlg._auto_ec_btn.isVisible()
+      and mdlg.epsc0.isVisible() and not hasattr(mdlg, "_auto_ec_btn")
       and not mdlg.fy.isVisible() and not mdlg.fu.isVisible()
       and not mdlg.b.isVisible() and not mdlg.timber_box.isVisible())
 
@@ -2089,10 +2092,22 @@ check("MaterialDialog Rebar defaults fy=400 MPa & shows rebar fields only",
       and abs(mdlg.current.fy - 0.400) < 1e-6
       and abs(mdlg.current.fu - 0.540) < 1e-6
       and abs(mdlg.current.E - 200.0) < 1e-6
+      and mdlg.rho.suffix().strip().startswith("kg/")
+      and abs(mdlg.rho.value() - UNITS.density(7.85e-9)) < 1e-3
       and mdlg.fy.isVisible() and mdlg.fu.isVisible()
       and mdlg.b.isVisible() and mdlg.eps_su.isVisible()
       and not mdlg.fc.isVisible() and not mdlg.timber_box.isVisible()
       and not mdlg.aluminum_box.isVisible())
+
+# Custom template: basic steel-like editable fields, no concrete/timber/aluminum boxes
+mdlg._add_template("Custom")
+app.processEvents()
+check("MaterialDialog Custom shows basic steel-like fields only",
+      mdlg.current is not None and mdlg.current.effective_category() == "Custom"
+      and mdlg.E.isVisible() and mdlg.nu.isVisible() and mdlg.G_display.isVisible()
+      and mdlg.rho.isVisible() and mdlg.fy.isVisible() and mdlg.fu.isVisible()
+      and not mdlg.fc.isVisible() and not mdlg.eps_su.isVisible()
+      and not mdlg.aluminum_box.isVisible() and not mdlg.timber_box.isVisible())
 mdlg.close()
 
 # 2. MomentCurvatureDialog includes CSA S6-19 P-M Interaction tab
@@ -2136,6 +2151,44 @@ for label, open_fn, attr_dlg, mat_obj, sec_obj in (
           dlg.results is not None and dlg.table.rowCount() == 1
           and win.viewport.show_design_ratios and 1 in win.viewport.design_ratios)
     dlg.close()
+
+# 4. Context-aware Studio Help (Tools button, F1 shortcut, OpenSees docs URL)
+from app.faq import DOCS as _OPS_DOCS
+from app.help_dialog import HelpDialog, resolve_help_topic
+check("OpenSees Help points to accessible OpenSeesDocumentation (not 403 wiki)",
+      "opensees.github.io/OpenSeesDocumentation" in _OPS_DOCS
+      and "berkeley.edu/wiki" not in _OPS_DOCS)
+tools_page2 = win.ribbon._pages[10]
+tools_acts2 = [b.defaultAction() for b in tools_page2.findChildren(QToolButton)]
+check("Tools tab includes Studio Help button with F1 shortcut",
+      win.a_studio_help in tools_acts2
+      and win.a_studio_help.shortcut().toString() == "F1")
+mdlg_h = MaterialDialog(win.project, win)
+tid_m, _ = resolve_help_topic(mdlg_h, win)
+check("Context-aware help resolves MaterialDialog -> materials", tid_m == "materials")
+mdlg_h.show()
+app.processEvents()
+QTest.keyClick(mdlg_h, Qt.Key_F1)
+app.processEvents()
+opened_help = win._f1_filter._open_help
+check("Pressing F1 inside MaterialDialog opens HelpDialog on materials topic",
+      isinstance(opened_help, HelpDialog)
+      and opened_help.current_topic_id == "materials"
+      and opened_help.isVisible())
+if opened_help is not None:
+    opened_help.close()
+mdlg_h.close()
+sd_h = dialogs.SectionDialog(win.project, win)
+check("Context-aware help resolves SectionDialog -> sections",
+      resolve_help_topic(sd_h, win)[0] == "sections")
+sd_h.close()
+hd = HelpDialog("overview", parent=win)
+hd.search.setText("hankinson")
+app.processEvents()
+check("HelpDialog search filters topics cleanly",
+      not hd._items_by_id["timber_design"].isHidden()
+      and hd._items_by_id["nodes"].isHidden())
+hd.close()
 
 print()
 if FAILS:

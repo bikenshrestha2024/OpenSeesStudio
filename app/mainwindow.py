@@ -23,7 +23,8 @@ from . import (boundary_dialogs, dialogs, icons, meshing, opsgen, runcontrol,
                tablecopy, tcl, theme, wizards)
 from .device_dialogs import DeviceDialog
 from .dnd import MODEL_ITEM_MIME
-from .faq import FaqDialog
+from .faq import DOCS as OPENSEES_DOCS, FaqDialog
+from .help_dialog import F1HelpFilter, HelpDialog
 from .wizard_dialog import StructureWizard
 from .analysis_runner import AnalysisProgressDialog, AnalysisRunner
 from .groundmotion_dialog import GroundMotionCatalogDialog
@@ -187,6 +188,9 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         tablecopy.install(QApplication.instance())
+        self._f1_filter = F1HelpFilter(self)
+        if QApplication.instance() is not None:
+            QApplication.instance().installEventFilter(self._f1_filter)
         self.project = default_project()
         UNITS.set(self.project.settings.get("force_unit", "kN"),
                   self.project.settings.get("length_unit", "mm"))
@@ -636,12 +640,15 @@ class MainWindow(QMainWindow):
         self.a_toolbars = self._act(
             "Toolbars", "settings", self._toolbar_choice_menu, "",
             "Choose and arrange the buttons on the quick toolbars")
-        self.a_quick = self._act("Quick Start", "help", self.quick_start, "F1")
+        self.a_studio_help = self._act(
+            "Studio Help", "help", self.open_studio_help, "F1",
+            "Open the context-aware OpenSees Studio User Manual (F1)")
+        self.a_quick = self._act("Quick Start", "help", self.quick_start, "")
         self.a_faq = self._act("FAQ", "help", self.show_faq, "",
                                "Frequently asked questions and OpenSees help")
         self.a_opensees_help = self._act(
             "OpenSees Help", "open", self.open_opensees_help, "",
-            "Open the official OpenSees wiki and documentation")
+            "Open the official OpenSees documentation")
         self.a_about = self._act("About", "about", self.about, "")
 
         self.edit_actions = (self.a_nodes, self.a_elements, self.a_draw_element,
@@ -1064,9 +1071,12 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_timber_design)
         group = page.add_group("Scripting")
         group.add_large(self.a_console)
+        group = page.add_group("Help")
+        group.add_large(self.a_studio_help)
 
         page = ribbon.add_tab("Help")
         group = page.add_group("OpenSees Studio")
+        group.add_large(self.a_studio_help)
         group.add_large(self.a_quick)
         group.add_large(self.a_faq)
         group.add_large(self.a_about)
@@ -5649,12 +5659,18 @@ class MainWindow(QMainWindow):
             "<p><b>Mouse:</b> left = select / box-select, middle = pan, right = orbit, wheel = zoom.<br>"
             "<b>Tables (T)</b> edits every entity in a spreadsheet.</p>"))
 
+    def open_studio_help(self, topic: Optional[str] = None) -> None:
+        self._f1_filter.open_context_help(
+            active=QApplication.activeModalWidget() or QApplication.activeWindow() or self,
+            topic_override=topic if isinstance(topic, str) else None,
+            modal=True,
+        )
+
     def show_faq(self) -> None:
         FaqDialog(self).exec()
 
     def open_opensees_help(self) -> None:
-        QDesktopServices.openUrl(
-            QUrl("https://opensees.berkeley.edu/wiki/index.php/Main_Page"))
+        QDesktopServices.openUrl(QUrl(OPENSEES_DOCS))
 
     def _show_update(self, version: str, url: str) -> None:
         self.update_version = version
@@ -5698,4 +5714,6 @@ class MainWindow(QMainWindow):
 
     # ================================================================ shutdown
     def closeEvent(self, event) -> None:
+        if QApplication.instance() is not None and getattr(self, "_f1_filter", None) is not None:
+            QApplication.instance().removeEventFilter(self._f1_filter)
         event.accept()
