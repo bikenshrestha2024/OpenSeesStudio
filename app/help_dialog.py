@@ -243,7 +243,7 @@ HELP_TOPICS: Tuple[HelpTopic, ...] = (
         "sections",
         "Properties",
         "Section Properties & Add/Modify Section",
-        "section library midas standard database aisc cisc W HP HSS pipe custom dodecagon value",
+        "section library standard database aisc cisc W HP HSS pipe custom dodecagon value",
         """
         <p>Open <b>Properties &gt; Sections</b> to view all sections currently defined in the model
         together with a live dimensioned cross-section preview and computed properties.</p>

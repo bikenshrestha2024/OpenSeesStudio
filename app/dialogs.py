@@ -1270,7 +1270,7 @@ def _section_properties_text(s: Optional[Section]) -> str:
 
 
 class SectionPreview(QWidget):
-    """Scalable Midas-style dimensioned drawing of a section cross-section."""
+    """Scalable dimensioned drawing of a section cross-section."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1404,7 +1404,7 @@ CUSTOM_PARAMETRIC_SHAPES: Tuple[Tuple[str, str], ...] = (
 
 
 class SectionEditorDialog(BaseDialog):
-    """Midas Civil-style Add / Modify Section popup with Standard DB, Custom, and Value tabs."""
+    """Tabbed Add / Modify Section popup with Standard DB, Custom, and Value tabs."""
 
     def __init__(self, section: Optional[Section] = None, next_tag: int = 1,
                  mode: str = "add",
@@ -1470,7 +1470,7 @@ class SectionEditorDialog(BaseDialog):
         split.addLayout(right, 2)
         self.body.addLayout(split, 1)
 
-        # Footer buttons (Midas Civil style: Apply + OK + Cancel in Add mode)
+        # Footer buttons (Apply + OK + Cancel in Add mode)
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         cancel_btn = QPushButton("Cancel")
@@ -1639,7 +1639,7 @@ class SectionEditorDialog(BaseDialog):
         form.addRow("Torsional constant J", self.J)
         lay.addLayout(form)
         lay.addWidget(hint(
-            "Enter section stiffness properties directly (Midas Value tab). "
+            "Enter section stiffness properties directly (Value tab). "
             "A, Iy, Iz and J are passed directly to OpenSees without recomputation."
         ))
         lay.addStretch(1)
@@ -2050,7 +2050,7 @@ class SectionEditorDialog(BaseDialog):
 
 
 class SectionDialog(BaseDialog):
-    """Midas Civil-style Section Properties manager showing current sections + Add/Modify popup."""
+    """Section Properties manager showing current sections with Add/Modify popup."""
 
     def __init__(self, project: Project, parent=None,
                  select_tag: Optional[int] = None) -> None:

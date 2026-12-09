@@ -1308,12 +1308,15 @@ def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
                  nu: float = 0.3, rho: float = 7.85e-9, fy: float = 0.350,
                  b: float = 0.01, fc: float = 0.035,
                  category: str = "", fu: float = 0.0,
+                 ft: float = 0.0, eps_su: float = 0.0,
+                 alloy: str = "", fwy: float = 0.0, fwu: float = 0.0,
+                 heat_treated: Optional[bool] = None,
                  timber_type: str = "Sawn Lumber",
                  timber_category: str = "Beam and Stringer",
                  timber_species: str = "Douglas Fir-Larch",
                  timber_grade: str = "No. 1") -> dict:
-    """Add a material (category: Steel, Concrete, Aluminum, Timber, or Rebar;
-    kind: Elastic, ElasticPP, Steel02, Concrete02, or Timber). E in kN/mm^2."""
+    """Add a material (category: Steel, Concrete, Aluminum, Timber, Rebar, or Custom;
+    kind: Elastic, ElasticPP, Steel02, Concrete02, or Timber). E in kN/mm^2, rho in t/mm^3."""
     from app.model import MATERIAL_CATEGORIES, create_material_template
     tag = _p().next_material()
     if category in MATERIAL_CATEGORIES:
@@ -1337,6 +1340,25 @@ def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
     else:
         m = Material(tag, name, kind, E, nu, rho, fy, b, fc,
                      fu=fu if fu > 0.0 else 0.480)
+    if ft > 0.0:
+        m.ft = ft
+    if eps_su > 0.0:
+        m.eps_su = eps_su
+    if alloy:
+        spec_al = aluminum_design.ALUMINUM_ALLOYS.get(alloy)
+        m.alloy = alloy
+        if spec_al is not None:
+            m.fy = spec_al.Fy * 1e-3 if fy == 0.350 else m.fy
+            m.fu = spec_al.Fu * 1e-3 if fu == 0.0 else m.fu
+            m.fwy = spec_al.Fwy * 1e-3
+            m.fwu = spec_al.Fwu * 1e-3
+            m.heat_treated = spec_al.heat_treated
+    if fwy > 0.0:
+        m.fwy = fwy
+    if fwu > 0.0:
+        m.fwu = fwu
+    if heat_treated is not None:
+        m.heat_treated = bool(heat_treated)
     if kind == "Timber" or category == "Timber":
         spec = timber_design.lookup_timber_spec(
             timber_type, timber_category, timber_species, timber_grade)
@@ -1344,7 +1366,7 @@ def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
             timber_design.apply_timber_spec_to_material(m, spec)
     _p().materials[tag] = m
     _changed(f"add material {tag}")
-    return {"ok": True, "tag": tag, "category": m.effective_category()}
+    return {"ok": True, "tag": tag, "category": m.effective_category(), "G": m.G}
 
 
 @server.tool()
@@ -1361,9 +1383,11 @@ def add_section(name: str, shape: str = "Rectangle", b: float = 300.0,
                 tw: float = 10.0, tf: float = 15.0,
                 A: float = 0.0, Iy: float = 0.0, Iz: float = 0.0,
                 J: float = 0.0,
+                catalog: str = "", designation: str = "",
                 outline_outer: Optional[List[List[float]]] = None,
                 outline_inner: Optional[List[List[float]]] = None) -> dict:
-    """Add a section.
+    """Add a section (Standard DB via catalog='CISC'|'AISC' & designation,
+    Custom parametric shape, or Value via shape='User').
 
     shape = Rectangle | Circle | Hexagon | Octagon | Box | Pipe |
     HollowDodecagon | I-Shape | L-Shape | T-Shape | User.  For User,
@@ -1371,21 +1395,56 @@ def add_section(name: str, shape: str = "Rectangle", b: float = 300.0,
     (mm, mm^4).  outline_outer/inner are optional local (y, z) outlines for
     custom-section preview and 3D drawing.
     """
-    if shape not in ("Rectangle", "Circle", "Hexagon", "Octagon", "Box",
-                     "Pipe", "HollowDodecagon", "I-Shape", "L-Shape",
-                     "T-Shape", "User"):
-        raise ValueError("Unsupported section shape.")
     tag = _p().next_section()
-    s = Section(tag, name, shape, b, h, d, t, tw, tf, A, Iy, Iz, J)
-    if shape != "User":
-        s.compute()
-    if outline_outer:
-        s.outline_outer = [[float(p[0]), float(p[1])] for p in outline_outer]
-    if outline_inner:
-        s.outline_inner = [[float(p[0]), float(p[1])] for p in outline_inner]
+    if catalog and designation:
+        from app import steelsections
+        db_key = catalog.upper()
+        if db_key not in steelsections.DATABASES:
+            raise ValueError(f"Unsupported catalog '{catalog}'. Use 'CISC' or 'AISC'.")
+        matched = None
+        matched_family = ""
+        matched_kind = ""
+        for fam in steelsections.DATABASES[db_key][1]:
+            kind, entries = steelsections.get_sections(db_key, fam)
+            for entry in entries:
+                if entry[0].lower() == designation.strip().lower():
+                    matched, matched_family, matched_kind = entry, fam, kind
+                    break
+            if matched is not None:
+                break
+        if matched is None:
+            raise ValueError(f"Section '{designation}' not found in {db_key} catalog.")
+        if matched_kind == "i":
+            desig, depth, width, tw_v, tf_v, area, ix, iy, j_v = matched
+            s = Section(tag, name or desig, "I-Shape", b=width, h=depth, d=depth,
+                        tw=tw_v, tf=tf_v, A=area, Iy=ix, Iz=iy, J=j_v,
+                        catalog=db_key, designation=desig, family=matched_family)
+        elif matched_kind == "rhs":
+            desig, depth, width, t_v, area, ix, iy, j_v = matched
+            s = Section(tag, name or desig, "Box", b=width, h=depth, d=depth,
+                        t=t_v, A=area, Iy=ix, Iz=iy, J=j_v,
+                        catalog=db_key, designation=desig, family=matched_family)
+        else:
+            desig, diam, t_v, area, i_v, j_v = matched
+            s = Section(tag, name or desig, "Pipe", b=diam, h=diam, d=diam,
+                        t=t_v, A=area, Iy=i_v, Iz=i_v, J=j_v,
+                        catalog=db_key, designation=desig, family=matched_family)
+    else:
+        if shape not in ("Rectangle", "Circle", "Hexagon", "Octagon", "Box",
+                         "Pipe", "HollowDodecagon", "I-Shape", "L-Shape",
+                         "T-Shape", "User"):
+            raise ValueError("Unsupported section shape.")
+        s = Section(tag, name, shape, b, h, d, t, tw, tf, A, Iy, Iz, J)
+        if shape != "User":
+            s.compute()
+        if outline_outer:
+            s.outline_outer = [[float(p[0]), float(p[1])] for p in outline_outer]
+        if outline_inner:
+            s.outline_inner = [[float(p[0]), float(p[1])] for p in outline_inner]
     _p().sections[tag] = s
     _changed(f"add section {tag}")
     return {"ok": True, "tag": tag, "A": s.A, "Iy": s.Iy, "Iz": s.Iz, "J": s.J,
+            "catalog": s.catalog, "designation": s.designation,
             "outline_outer_points": len(s.outline_outer),
             "outline_inner_points": len(s.outline_inner)}
 

@@ -13,6 +13,7 @@ hidden = [
     "app.concrete_design",
     "app.meshing",
     "app.steel_design",
+    "app.steelsections",
     "app.tcl",
     "app.timber_design",
 ]

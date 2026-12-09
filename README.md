@@ -25,7 +25,7 @@
 > **Research & educational use only (Early Alpha).** OpenSees Studio is under active development and results are **not fully verified**. Do not use it for commercial engineering work, structural design decisions, or any application involving public safety. Independently verify all outputs before use. See [`DISCLAIMER.md`](DISCLAIMER.md).
 
 > [!NOTE]
-> **Latest release: `v1.0.31-alpha`** — Adds context-aware offline **User Manual** (`F1` from any dialog + **Studio Help** in Tools & Help), fixes **OpenSees Help** links to `opensees.github.io/OpenSeesDocumentation/`, switches density display units to `kg/m³`, streamlines **Material Library** (Custom template, no redundant Material dropdown or stray `4500√f'c` button), and includes CSA S6-19 Aluminum/Concrete/Timber design + Midas-style Section Properties & Editor.
+> **Latest release: `v1.0.31-alpha`** — Adds context-aware offline **User Manual** (`F1` from any dialog + **Studio Help** in Tools & Help), fixes **OpenSees Help** links to `opensees.github.io/OpenSeesDocumentation/`, switches density display units to `kg/m³`, streamlines **Material Library** (Custom template, no redundant Material dropdown or stray `4500√f'c` button), and includes CSA S6-19 Aluminum/Concrete/Timber design + tabbed Section Properties & Add/Modify Section dialogs.
 > [**Download `OpenSeesStudio-1.0.31-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.31-alpha)
 
 ---

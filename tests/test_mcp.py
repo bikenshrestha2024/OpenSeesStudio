@@ -485,6 +485,26 @@ async def main():
             check("add_elements intersect_nodes splits at intermediate node",
                   len(re_split["elements"]) == 2)
 
+            print("== material templates & standard catalog sections via MCP ==")
+            r_rb = await call("add_material", {"name": "Rebar 400W", "category": "Rebar"})
+            check("add_material Rebar template",
+                  r_rb["ok"] is True and r_rb["category"] == "Rebar" and r_rb["G"] > 70.0)
+            r_cu = await call("add_material", {"name": "Custom Mat", "category": "Custom"})
+            check("add_material Custom template",
+                  r_cu["ok"] is True and r_cu["category"] == "Custom")
+            r_al = await call("add_material",
+                              {"name": "Al 6082", "category": "Aluminum",
+                               "alloy": "6082-T6 (Extrusion)"})
+            check("add_material Aluminum alloy preset",
+                  r_al["ok"] is True and r_al["category"] == "Aluminum")
+            r_std = await call("add_section",
+                               {"name": "W310x39", "catalog": "CISC",
+                                "designation": "W310x39"})
+            check("add_section standard CISC W310x39",
+                  r_std["ok"] is True and r_std["catalog"] == "CISC"
+                  and r_std["designation"] == "W310x39"
+                  and abs(r_std["A"] - 4940.0) < 1e-3)
+
             print()
             if FAILS:
                 print("FAILURES:", FAILS)
