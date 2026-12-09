@@ -155,7 +155,7 @@ class Camera:
 
 
 def dc_color(ratio: float) -> QColor:
-    """ETABS/SAP2000-style utilization color ramp for D/C ratios."""
+    """Color ramp for structural utilization (D/C) ratios."""
     if ratio < 0.50:
         return QColor("#0284c7")   # cyan/blue
     if ratio < 0.70:
