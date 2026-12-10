@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel,
                                QPlainTextEdit, QProgressBar, QPushButton,
                                QVBoxLayout)
 
-from . import opsgen
+from . import live_load, opsgen
 from .model import Project
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -114,12 +114,82 @@ def _response_spectrum_result(d: dict) -> opsgen.ResponseSpectrumResults:
         log=str(d.get("log", "")))
 
 
+def _moving_load_result(d: dict):
+    mode = str(d.get("mode", "3d"))
+    if mode == "1d":
+        raw = d.get("results") or {}
+        cases = {}
+        for cname, cdata in (raw.get("cases") or {}).items():
+            cases[cname] = live_load.CaseResults(
+                shear=[live_load.EnvelopePoint(**p) for p in cdata.get("shear", [])],
+                moment=[live_load.EnvelopePoint(**p) for p in cdata.get("moment", [])],
+                deflection=[live_load.EnvelopePoint(**p) for p in cdata.get("deflection", [])],
+                reactions=[live_load.ReactionEnvelope(**r) for r in cdata.get("reactions", [])],
+                reaction_diagrams=[
+                    [live_load.EnvelopePoint(**p) for p in diag]
+                    for diag in cdata.get("reaction_diagrams", [])
+                ],
+                dla_used=float(cdata.get("dla_used", 0.0)),
+                dla_auto=bool(cdata.get("dla_auto", True)),
+                dla_base=float(cdata.get("dla_base", 0.0)),
+                dla_multiplier=float(cdata.get("dla_multiplier", 1.0)),
+            )
+        cfg = live_load.LiveLoadConfig(**(raw.get("config") or {}))
+        res_1d = live_load.LiveLoadResults(
+            load_case=str(raw.get("load_case", "envelope")),
+            cases=cases,
+            spans=[live_load.Span(**s) for s in raw.get("spans", [])],
+            axles=[live_load.Axle(**a) for a in raw.get("axles", [])],
+            config=cfg,
+            x_nodes=[float(v) for v in raw.get("x_nodes", [])],
+            support_positions=[float(v) for v in raw.get("support_positions", [])],
+            truck_positions=[float(v) for v in raw.get("truck_positions", [])],
+            increment_used=float(raw.get("increment_used", 0.25)),
+            base_increment=float(raw.get("base_increment", 0.25)),
+            increment_reason=str(raw.get("increment_reason", "")),
+            bcl_spacings=[float(v) for v in raw.get("bcl_spacings", [])],
+            influence={
+                k: [(float(a), float(b)) for a, b in pts]
+                for k, pts in (raw.get("influence") or {}).items()
+            },
+            log=str(raw.get("log", "")),
+        )
+        return {"mode": "1d", "case_name": str(d.get("case_name", "")),
+                "results": res_1d, "geometry": d.get("geometry")}
+    gov = {}
+    for item in d.get("governing") or []:
+        if isinstance(item, list) and len(item) == 4:
+            gov[(int(item[0]), str(item[1]), str(item[2]))] = item[3]
+    return live_load.MovingLoad3DResults(
+        case_name=str(d.get("case_name", "")),
+        stations=tuple(float(v) for v in d.get("stations", live_load.STATIONS_3D)),
+        element_max={
+            int(et): {str(c): [float(v) for v in vals] for c, vals in cmap.items()}
+            for et, cmap in (d.get("element_max") or {}).items()
+        },
+        element_min={
+            int(et): {str(c): [float(v) for v in vals] for c, vals in cmap.items()}
+            for et, cmap in (d.get("element_min") or {}).items()
+        },
+        element_kind=_int_keyed(d.get("element_kind")),
+        disp_max=_int_keyed(d.get("disp_max")),
+        disp_min=_int_keyed(d.get("disp_min")),
+        reaction_max=_int_keyed(d.get("reaction_max")),
+        reaction_min=_int_keyed(d.get("reaction_min")),
+        governing=gov,
+        lane_summaries=_int_keyed(d.get("lane_summaries")),
+        max_disp=float(d.get("max_disp", 0.0)),
+        log=str(d.get("log", "")),
+    )
+
+
 _RESULT_BUILDERS = {
     "static": _static_result,
     "modal": _modal_result,
     "pushover": _pushover_result,
     "time_history": _time_history_result,
     "response_spectrum": _response_spectrum_result,
+    "moving_load": _moving_load_result,
 }
 
 

@@ -1413,7 +1413,7 @@ class Project:
         self.time_history: TimeHistoryCase = TimeHistoryCase()
         self.response_spectrum: ResponseSpectrumCase = ResponseSpectrumCase()
         self.lanes: Dict[int, Lane] = {}
-        self.vehicles: Dict[int, Vehicle] = default_vehicles()
+        self.vehicles: Dict[int, Vehicle] = {}
         self.live_load_cases: Dict[str, LiveLoadCase] = {}
         self.structure_groups: Dict[str, List[int]] = {}
         self.boundary_groups: Dict[str, List[int]] = {}
@@ -1685,8 +1685,6 @@ class Project:
             Lane.from_dict(x) for x in d.get("lanes", []))}
         p.vehicles = {vehicle.tag: vehicle for vehicle in (
             Vehicle.from_dict(x) for x in d.get("vehicles", []))}
-        if not p.vehicles:
-            p.vehicles = default_vehicles()
         p.live_load_cases = {case.name: case for case in (
             LiveLoadCase.from_dict(x) for x in d.get("live_load_cases", []))}
         p.structure_groups = {

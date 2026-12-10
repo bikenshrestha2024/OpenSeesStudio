@@ -540,7 +540,10 @@ from app.live_load_case_dialog import LiveLoadCaseDialog  # noqa: E402
 from app.model import Lane  # noqa: E402
 
 vehicle_dlg = VehicleDialog(win.project)
-check("vehicle dialog lists presets", len(vehicle_dlg.vehicles) >= 2)
+check("vehicle dialog starts with empty vehicle list", len(vehicle_dlg.vehicles) == 0)
+vehicle_dlg._apply()
+check("vehicle dialog adds vehicle from controls", len(vehicle_dlg.vehicles) == 1)
+win.project.vehicles = dict(vehicle_dlg.vehicles)
 vehicle_dlg.close()
 first_beam = next((tag for tag, e in win.project.elements.items()
                    if e.kind == "beam"), None)
@@ -551,12 +554,13 @@ if first_beam is not None:
                                 points=[a, b], element_tags=[first_beam])
     case_dlg = LiveLoadCaseDialog(win.project, [])
     check("live load case selects saved vehicles and lanes",
-          case_dlg.vehicle_combo.count() >= 2
+          case_dlg.vehicle_combo.count() >= 1
           and case_dlg.lane_combo.count() == 1)
     case_dlg._analyze()
     check("live load case runs envelopes", case_dlg.results is not None)
     case_dlg.close()
     win.project.lanes.pop(3, None)
+win.project.vehicles.clear()
 from app.viewport import Viewport  # noqa: E402
 
 ll_view = Viewport()
@@ -2220,8 +2224,18 @@ ml_vp = Viewport()
 ml_vp.set_project(p_ml)
 mld = MovingLoadDialog(p_ml, selected_elements=[1, 2, 5], viewport=ml_vp, initial_step=0, parent=win)
 check("MovingLoadDialog has 3 guided steps", mld.tabs.count() == 3)
-check("MovingLoadDialog Step 1 lists CL-625, BCL-625, CL-800 presets",
-      len(mld.vehicles) >= 3 and any(v.model == "CL-800" for v in mld.vehicles.values()))
+check("MovingLoadDialog Step 1 starts with empty vehicle list", len(mld.vehicles) == 0)
+check("MovingLoadDialog Step 1 button is Add Vehicle", mld.veh_save_btn.text() == "Add Vehicle")
+mld._veh_apply()
+check("MovingLoadDialog Step 1 adds vehicle from right controls", len(mld.vehicles) == 1)
+check("MovingLoadDialog Step 3 has no wood DLA checkbox or embedded results",
+      not hasattr(mld, "case_wood_dla") and not hasattr(mld, "res_table"))
+check("MovingLoadDialog hides Manual DLA when Auto DLA is selected",
+      mld.case_dla_override.isHidden() and not mld.case_dla_mult.isHidden())
+mld.case_dla_mode.setCurrentIndex(1)
+check("MovingLoadDialog shows Manual DLA when Manual Override is selected",
+      not mld.case_dla_override.isHidden() and not mld.case_dla_mult.isHidden())
+mld.case_dla_mode.setCurrentIndex(0)
 check("Context-aware help resolves MovingLoadDialog -> live_load",
       resolve_help_topic(mld, win)[0] == "live_load")
 mld.tabs.setCurrentIndex(1)
@@ -2234,13 +2248,16 @@ check("MovingLoadDialog Step 2 live 3D viewport preview updates",
       ml_vp.lane_preview is not None and abs(ml_vp.lane_preview.offset - 1500.0) < 1e-6)
 mld.tabs.setCurrentIndex(2)
 mld._sc_add()
-mld._run_analysis()
-check("MovingLoadDialog Step 3 runs 3D OpenSees analysis & populates table",
-      mld.results_3d is not None and mld.res_table.rowCount() >= 4)
-ml_vp.set_live_load_3d(mld.results_3d, ("My",), "both")
-check("Viewport stores 3D multi-element envelope", ml_vp.live_load_3d is not None)
+mld._case_save()
+mld._sync_working_data_to_project()
 mld.close()
 check("MovingLoadDialog clears viewport preview on close", ml_vp.lane_preview is None)
+
+from app.runcontrol import RunControlDialog  # noqa: E402
+rc_dlg = RunControlDialog(p_ml, "DL", win)
+check("RunControlDialog enables Moving load analysis when case exists",
+      "moving_load" in rc_dlg.selected() and rc_dlg.moving_load_case() != "")
+rc_dlg.close()
 ml_vp.deleteLater()
 
 print()

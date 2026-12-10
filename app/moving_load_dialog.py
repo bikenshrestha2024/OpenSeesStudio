@@ -8,10 +8,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFormLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QFormLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea,
-    QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
+    QListWidgetItem, QMessageBox, QPushButton,
+    QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -19,16 +19,12 @@ from . import theme
 from .dialogs import BaseDialog, RenumberDialog, hint, spin, title_label
 from .lane_dialog import LanePreview, LaneSectionPreview
 from .live_load import (
-    BCL_SUBDIVISIONS, MAX_AXLES, VEHICLE_PRESETS, Axle, LiveLoadConfig,
-    LiveLoadResults, MovingLoad3DResults, Span, analyze,
-    analyze_3d_moving_load, beam_chain_from_project, chain_geometry,
-    export_governing_static_case, preset_axles,
+    BCL_SUBDIVISIONS, MAX_AXLES, VEHICLE_PRESETS, Axle,
+    chain_geometry, preset_axles,
 )
 from .model import (
-    CSA_S6_19_MPF, LANE_DIRECTIONS, LANE_DISTRIBUTION_MODES, Lane,
-    LiveLoadCase, LiveLoadSubCase, Project, Vehicle,
+    CSA_S6_19_MPF, Lane, LiveLoadCase, LiveLoadSubCase, Project, Vehicle,
 )
-from .renumber import renumber_elements
 
 
 DIST_MODE_LABELS: Tuple[Tuple[str, str], ...] = (
@@ -220,21 +216,16 @@ class MovingLoadDialog(BaseDialog):
         self._veh_loading = False
         self._case_loading = False
 
-        # Output results (3D OpenSees or 1D continuous beam)
-        self.results_3d: Optional[MovingLoad3DResults] = None
-        self.results_1d: Optional[LiveLoadResults] = None
-        self.chain_geometry = None
-        self.ran_case_name: str = ""
+        # Output state (analysis is executed from the global Run Analysis dialog)
         self.renumbered_model: bool = False
-        self.exported_static_cases: List[str] = []
 
-        self.resize(1220, 820)
+        self.resize(1160, 740)
         self.body.addWidget(hint(
-            "Guided 3-step Moving Load workflow: (1) Configure design vehicles "
+            "Guided 3-step Moving Load setup: (1) Add design vehicles "
             "(CSA S6 CL-625, BCL-625, CL-800, or custom), (2) Define 3D traffic "
             "lanes with transverse distribution & live 3D preview, and "
-            "(3) Combine vehicles and lanes into Moving Load Cases with "
-            "CSA S6-19 DLA and Table 3.6 Multi-Presence Factors."
+            "(3) Configure Moving Load Cases (DLA and Table 3.6 Multi-Presence "
+            "Factors). Run moving-load analysis from Analysis > Run Analysis."
         ))
 
         self.tabs = QTabWidget()
@@ -309,7 +300,7 @@ class MovingLoadDialog(BaseDialog):
         left.addWidget(self.veh_table, 1)
 
         btn_row = QHBoxLayout()
-        b_new = QPushButton("New Custom")
+        b_new = QPushButton("New")
         b_new.clicked.connect(self._veh_new)
         b_del = QPushButton("Delete")
         b_del.clicked.connect(self._veh_delete)
@@ -317,13 +308,6 @@ class MovingLoadDialog(BaseDialog):
         btn_row.addWidget(b_del)
         btn_row.addStretch(1)
         left.addLayout(btn_row)
-
-        preset_row = QHBoxLayout()
-        for preset_name in ("CL-625", "BCL-625", "CL-800"):
-            pb = QPushButton(f"+ {preset_name}")
-            pb.clicked.connect(lambda _c=False, m=preset_name: self._veh_add_preset(m))
-            preset_row.addWidget(pb)
-        left.addLayout(preset_row)
         outer.addLayout(left, 3)
 
         # Right editor
@@ -383,7 +367,7 @@ class MovingLoadDialog(BaseDialog):
         self.veh_add_axle.clicked.connect(self._veh_add_axle)
         self.veh_rem_axle = QPushButton("Remove Axle")
         self.veh_rem_axle.clicked.connect(self._veh_remove_axle)
-        self.veh_save_btn = QPushButton("Save Vehicle")
+        self.veh_save_btn = QPushButton("Add Vehicle")
         self.veh_save_btn.clicked.connect(self._veh_apply)
         ax_row.addWidget(self.veh_add_axle)
         ax_row.addWidget(self.veh_rem_axle)
@@ -452,13 +436,13 @@ class MovingLoadDialog(BaseDialog):
         self._cur_veh_tag = None
         self.veh_table.clearSelection()
         self._veh_loading = True
-        self.veh_name.setText(f"Custom Truck {len(self.vehicles) + 1}")
-        self.veh_model.setCurrentIndex(self.veh_model.findData("Custom"))
+        self.veh_model.setCurrentIndex(self.veh_model.findData("CL-625"))
+        self.veh_name.setText("CL-625")
         self.veh_gauge.setValue(1.80)
         self.veh_clearance.setValue(3.00)
         self.veh_lane_udl.setValue(9.0)
         self.veh_lane_factor.setValue(0.80)
-        self._veh_fill_axles(preset_axles("CL-625"), True)
+        self._veh_fill_axles(preset_axles("CL-625"), False)
         self._veh_loading = False
         self._veh_sync_controls()
 
@@ -1069,7 +1053,7 @@ class MovingLoadDialog(BaseDialog):
         top.addWidget(cfg_box, 5)
 
         # Right: CSA S6-19 DLA & Table 3.6 Multi-Presence Factors
-        code_box = QGroupBox("CSA S6-19 Dynamic Load Allowance (DLA) & Multi-Presence (Table 3.6)")
+        code_box = QGroupBox("CSA S6-19 Dynamic Load Allowance (DLA) && Multi-Presence (Table 3.6)")
         code_lay = QVBoxLayout(code_box)
         dla_form = QFormLayout()
         self.case_dla_mode = QComboBox()
@@ -1077,17 +1061,13 @@ class MovingLoadDialog(BaseDialog):
         self.case_dla_mode.addItem("Manual Override", "manual")
         self.case_dla_mode.currentIndexChanged.connect(self._case_sync_dla)
 
-        dla_row = QHBoxLayout()
         self.case_dla_override = spin(25.0, 0.0, 100.0, 1, 5.0, "%")
         self.case_dla_mult = spin(100.0, 0.0, 100.0, 1, 10.0, "%")
-        dla_row.addWidget(self.case_dla_override)
-        dla_row.addWidget(QLabel("Multiplier d"))
-        dla_row.addWidget(self.case_dla_mult)
 
-        self.case_wood_dla = QCheckBox("Wood structure DLA reduction (0.70x, Cl. 3.8.4.5.4)")
         dla_form.addRow("DLA Mode", self.case_dla_mode)
-        dla_form.addRow("Manual DLA", dla_row)
-        dla_form.addRow("", self.case_wood_dla)
+        dla_form.addRow("Manual DLA", self.case_dla_override)
+        self.case_dla_override_label = dla_form.labelForField(self.case_dla_override)
+        dla_form.addRow("Multiplier d", self.case_dla_mult)
         code_lay.addLayout(dla_form)
 
         # Table 3.6 MPF row
@@ -1162,45 +1142,15 @@ class MovingLoadDialog(BaseDialog):
         self.sc_table.setMaximumHeight(130)
         mid_split.addWidget(self.sc_table, 5)
         sc_lay.addLayout(mid_split)
-        outer.addWidget(sc_box)
+        outer.addWidget(sc_box, 1)
 
-        # Bottom: Run controls & Envelope Results Preview
-        res_box = QGroupBox("Analysis & Envelope Results")
-        res_lay = QVBoxLayout(res_box)
-
-        run_row = QHBoxLayout()
-        self.btn_run_case = QPushButton("Run Moving Load Analysis")
-        self.btn_run_case.setDefault(True)
-        self.btn_run_case.clicked.connect(self._run_analysis)
-        self.res_comp_combo = QComboBox()
-        for comp in ("My", "Vz", "Vy", "Mz", "Fx", "Mx"):
-            self.res_comp_combo.addItem(comp, comp)
-        self.res_comp_combo.currentIndexChanged.connect(self._refresh_results_table)
-        self.btn_export_gov = QPushButton("Export Governing Position to Static Case")
-        self.btn_export_gov.setEnabled(False)
-        self.btn_export_gov.clicked.connect(self._export_governing)
-        self.btn_apply_view = QPushButton("Apply Envelopes to 3D View")
-        self.btn_apply_view.setEnabled(False)
-        self.btn_apply_view.clicked.connect(self.accept)
-
-        run_row.addWidget(self.btn_run_case)
-        run_row.addWidget(QLabel("Component:"))
-        run_row.addWidget(self.res_comp_combo)
-        run_row.addStretch(1)
-        run_row.addWidget(self.btn_export_gov)
-        run_row.addWidget(self.btn_apply_view)
-        res_lay.addLayout(run_row)
-
-        self.res_table = QTableWidget(0, 5)
-        self.res_table.setHorizontalHeaderLabels(
-            ["Element", "Max Envelope", "Min Envelope", "Abs Peak", "Governing Placement"])
-        self.res_table.verticalHeader().setVisible(False)
-        self.res_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.res_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.res_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.res_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
-        res_lay.addWidget(self.res_table, 1)
-        outer.addWidget(res_box, 1)
+        save_case_row = QHBoxLayout()
+        save_case_row.addWidget(hint(
+            "Save your Moving Load Case here, then run it from Analysis > Run Analysis."))
+        self.btn_save_case = QPushButton("Save Moving Load Case")
+        self.btn_save_case.clicked.connect(self._case_save)
+        save_case_row.addWidget(self.btn_save_case)
+        outer.addLayout(save_case_row)
 
         self.tabs.addTab(page, "3. Moving Load Cases")
         self._case_sync_dla()
@@ -1213,9 +1163,6 @@ class MovingLoadDialog(BaseDialog):
         self.btn_next = QPushButton("Next Step ->")
         self.btn_next.clicked.connect(
             lambda: self.tabs.setCurrentIndex(min(2, self.tabs.currentIndex() + 1)))
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setMaximumWidth(220)
         self.status = QLabel("Ready.")
         self.status.setStyleSheet(f"color:{theme.MUTED}; font-size:11px;")
         btn_save_close = QPushButton("Save & Close")
@@ -1225,7 +1172,6 @@ class MovingLoadDialog(BaseDialog):
 
         row.addWidget(self.btn_prev)
         row.addWidget(self.btn_next)
-        row.addWidget(self.progress)
         row.addWidget(self.status, 1)
         row.addWidget(btn_save_close)
         row.addWidget(btn_cancel)
@@ -1251,7 +1197,10 @@ class MovingLoadDialog(BaseDialog):
 
     def _case_sync_dla(self) -> None:
         manual = (self.case_dla_mode.currentData() == "manual")
+        self.case_dla_override.setVisible(manual)
         self.case_dla_override.setEnabled(manual)
+        if self.case_dla_override_label is not None:
+            self.case_dla_override_label.setVisible(manual)
 
     def _case_refresh_lists(self) -> None:
         # Refresh vehicles combo & lane checklist in Step 3
@@ -1315,7 +1264,6 @@ class MovingLoadDialog(BaseDialog):
             self.case_dla_mode.setCurrentIndex(1)
             self.case_dla_override.setValue(float(c.dla_override) * 100.0)
         self.case_dla_mult.setValue(float(c.dla_multiplier) * 100.0)
-        self.case_wood_dla.setChecked(bool(c.wood_dla_reduction))
         for sp, val in zip(self.mpf_spins, c.mpf_table or CSA_S6_19_MPF):
             sp.setValue(float(val))
         self._sc_populate_table(c.effective_subcases())
@@ -1338,7 +1286,6 @@ class MovingLoadDialog(BaseDialog):
         self.case_sweep.setValue(0.50)
         self.case_dla_mode.setCurrentIndex(0)
         self.case_dla_mult.setValue(100.0)
-        self.case_wood_dla.setChecked(False)
         self._reset_mpf()
         # Auto-seed one sub-case if vehicles and lanes exist
         default_scs = []
@@ -1450,8 +1397,27 @@ class MovingLoadDialog(BaseDialog):
             scale_factor=self.case_scale.value(),
             solver_mode=str(self.case_solver_mode.currentData() or "auto"),
             sweep_increment=self.case_sweep.value(),
-            wood_dla_reduction=self.case_wood_dla.isChecked(),
+            wood_dla_reduction=False,
         )
+
+    def _case_save(self) -> None:
+        if not self.vehicles:
+            QMessageBox.warning(self, "Moving Load Cases",
+                                "Add at least one vehicle in Step 1 first.")
+            return
+        if not self.lanes:
+            QMessageBox.warning(self, "Moving Load Cases",
+                                "Save at least one traffic lane in Step 2 first.")
+            return
+        case = self._build_current_case()
+        if not case.effective_subcases():
+            QMessageBox.warning(self, "Moving Load Cases",
+                                "Add at least one sub-load case assigning a vehicle to lanes.")
+            return
+        self.cases[case.name] = case
+        self._cur_case_name = case.name
+        self._case_refresh_lists()
+        self.status.setText(f"Saved moving load case '{case.name}'.")
 
     def _sync_working_data_to_project(self) -> None:
         self.project.vehicles = {
@@ -1475,177 +1441,3 @@ class MovingLoadDialog(BaseDialog):
             self._cur_case_name = case.name
         self._sync_working_data_to_project()
         self.accept()
-
-    def _run_analysis(self) -> None:
-        if not self.vehicles:
-            QMessageBox.warning(self, "Moving Load Analysis",
-                                "Define at least one vehicle in Step 1.")
-            return
-        if not self.lanes:
-            QMessageBox.warning(self, "Moving Load Analysis",
-                                "Define at least one traffic lane in Step 2.")
-            return
-        case = self._build_current_case()
-        if not case.effective_subcases():
-            QMessageBox.warning(self, "Moving Load Analysis",
-                                "Add at least one sub-load case assigning a vehicle to lanes.")
-            return
-        self.cases[case.name] = case
-        self._cur_case_name = case.name
-        self._case_refresh_lists()
-        self._sync_working_data_to_project()
-
-        self.progress.setValue(0)
-        self.status.setText("Running moving-load analysis...")
-
-        def progress(frac: float, msg: str) -> None:
-            self.progress.setValue(int(max(0.0, min(1.0, frac)) * 1000))
-            self.status.setText(msg)
-            QApplication.processEvents()
-
-        solver_mode = str(case.solver_mode or "auto").lower()
-        use_1d = (solver_mode == "1d_beam")
-        if solver_mode == "auto":
-            # Use 1D only if every referenced lane explicitly requested 1d_beam
-            ref_lanes = [self.project.lanes[t]
-                         for sc in case.effective_subcases()
-                         for t in sc.lane_tags if t in self.project.lanes]
-            use_1d = bool(ref_lanes) and all(
-                ln.distribution_mode == "1d_beam" for ln in ref_lanes)
-
-        try:
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            if use_1d:
-                self._run_1d_fallback(case, progress)
-            else:
-                self.results_3d = analyze_3d_moving_load(
-                    self.project, case, progress=progress)
-                self.results_1d = None
-                self.ran_case_name = case.name
-        except Exception as exc:
-            self.status.setText(f"Error: {exc}")
-            QMessageBox.warning(self, "Moving Load Analysis", str(exc))
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-
-        self.progress.setValue(1000)
-        self.btn_apply_view.setEnabled(True)
-        self.btn_export_gov.setEnabled(self.results_3d is not None)
-        self._refresh_results_table()
-        if self.results_3d is not None:
-            self.status.setText(
-                f"3D analysis complete: {len(self.results_3d.element_max)} members evaluated.")
-        else:
-            self.status.setText("1D moving-load analysis complete.")
-
-    def _run_1d_fallback(self, case: LiveLoadCase, progress) -> None:
-        sc = case.effective_subcases()[0]
-        veh = self.project.vehicles[sc.vehicle_tag]
-        lane = self.project.lanes[sc.lane_tags[0]]
-        tags = list(lane.element_tags) or [
-            t for t, e in self.project.elements.items() if e.kind == "beam"
-        ]
-        chain = beam_chain_from_project(self.project, tags)
-        if chain is None:
-            raise ValueError("No continuous beam chain with supports was found for 1D mode.")
-        spans, E_pa, I_m4, _note = chain
-        self.chain_geometry = chain_geometry(self.project, tags)
-        axles = [Axle(a, s) for a, s in veh.axles]
-        cfg = LiveLoadConfig(
-            E=E_pa, I=I_m4, elems_per_span=20,
-            truck_increment=max(0.05, case.sweep_increment),
-            load_case=case.load_mode,
-            dla_override=case.dla_override,
-            dla_multiplier=case.dla_multiplier,
-            lane_udl=veh.lane_udl,
-            truck_model=veh.model,
-            bcl_subdivision=veh.bcl_subdivision,
-            lane_name=lane.name,
-            lane_start=0.0,
-            lane_end=lane.length / 1000.0,
-            lane_offset=lane.offset / 1000.0,
-            direction_mode=lane.direction_mode,
-            wood_dla_reduction=case.wood_dla_reduction,
-            lane_truck_factor=veh.lane_truck_factor,
-        )
-        self.results_1d = analyze(spans, axles, cfg, progress)
-        self.results_3d = None
-        self.ran_case_name = case.name
-
-    def _refresh_results_table(self) -> None:
-        self.res_table.setRowCount(0)
-        comp = str(self.res_comp_combo.currentData() or "My")
-        is_mom = comp in ("Mx", "My", "Mz")
-        scale = 1e-3 if is_mom else 1.0
-        unit = "kN·m" if is_mom else "kN"
-
-        if self.results_3d is not None:
-            rows = self.results_3d.envelope_summary_rows(comp)
-            for row in rows[:80]:
-                r = self.res_table.rowCount()
-                self.res_table.insertRow(r)
-                gov = (row["gov_max"] if abs(row["max"]) >= abs(row["min"])
-                       else row["gov_min"])
-                pls = gov.get("placements") or []
-                desc = ", ".join(
-                    f"{pl['lane_name']}: {pl['vehicle_name']}@{pl['lead_m']:.1f}m "
-                    f"({pl['load_kind']}, {pl['direction'][0].upper()})"
-                    for pl in pls
-                )
-                if gov.get("n_lanes", 1) > 1:
-                    desc = f"[MPF={gov.get('mpf', 1.0):.2f}] " + desc
-                vals = [
-                    str(row["elem"]),
-                    f"{row['max'] * scale:+.2f} {unit}",
-                    f"{row['min'] * scale:+.2f} {unit}",
-                    f"{row['abs_peak'] * scale:.2f} {unit}",
-                    desc,
-                ]
-                for c, txt in enumerate(vals):
-                    it = QTableWidgetItem(txt)
-                    if c == 0:
-                        it.setData(Qt.UserRole, (row["elem"],
-                                                 "max" if abs(row["max"]) >= abs(row["min"]) else "min"))
-                    self.res_table.setItem(r, c, it)
-        elif self.results_1d is not None:
-            sel = self.results_1d.selected
-            pts = sel.moment if is_mom else sel.shear
-            if pts:
-                r = self.res_table.rowCount()
-                self.res_table.insertRow(r)
-                mx = max(p.max for p in pts)
-                mn = min(p.min for p in pts)
-                vals = ["1D Spine", f"{mx:+.2f} {unit}", f"{mn:+.2f} {unit}",
-                        f"{max(abs(mx), abs(mn)):.2f} {unit}",
-                        self.results_1d.config.lane_name]
-                for c, txt in enumerate(vals):
-                    self.res_table.setItem(r, c, QTableWidgetItem(txt))
-
-    def _export_governing(self) -> None:
-        if self.results_3d is None:
-            return
-        comp = str(self.res_comp_combo.currentData() or "My")
-        elem_tag = None
-        extreme = "max"
-        rows = self.res_table.selectionModel().selectedRows()
-        if rows:
-            it = self.res_table.item(rows[0].row(), 0)
-            if it and isinstance(it.data(Qt.UserRole), tuple):
-                elem_tag, extreme = it.data(Qt.UserRole)
-        try:
-            cname = export_governing_static_case(
-                self.project, self.results_3d,
-                elem_tag=elem_tag, component=comp, extreme=extreme,
-            )
-        except Exception as exc:
-            QMessageBox.warning(self, "Export Governing Position", str(exc))
-            return
-        self.exported_static_cases.append(cname)
-        self.status.setText(f"Created static OpenSees load case '{cname}'.")
-        QMessageBox.information(
-            self, "Exported Governing Position",
-            f"Created static load case '{cname}' with the governing wheel loads "
-            "(including DLA and Multi-Presence Factor). You can now run Static "
-            "Analysis or export OpenSees Tcl for this case."
-        )

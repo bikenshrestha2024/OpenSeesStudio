@@ -507,16 +507,17 @@ async def main():
 
             print("== moving load 3D, vehicles & renumbering via MCP ==")
             await call("project_new", {"title": "MCP Moving Load 3D"})
-            vehs = await call("list_vehicles")
-            check("list_vehicles includes CL-625, BCL-625, CL-800",
-                  any(v["model"] == "CL-625" for v in vehs)
-                  and any(v["model"] == "BCL-625" for v in vehs)
-                  and any(v["model"] == "CL-800" for v in vehs))
+            vehs0 = await call("list_vehicles")
+            check("list_vehicles starts empty on new project", len(vehs0) == 0)
+            rv_cl = await call("add_vehicle", {"name": "CL-625", "model": "CL-625"})
             rv = await call("add_vehicle", {
                 "name": "Permit 2-Axle", "model": "Custom",
                 "axles": [[100.0, 5.0], [100.0, 0.0]], "wheel_gauge": 2000.0,
             })
-            check("add_vehicle custom", rv["ok"] is True and rv["wheel_gauge"] == 2000.0)
+            vehs = await call("list_vehicles")
+            check("add_vehicle CL-625 and custom",
+                  rv_cl["ok"] is True and rv["ok"] is True
+                  and rv["wheel_gauge"] == 2000.0 and len(vehs) == 2)
             r_cl800 = await call("live_load", {
                 "spans": [20.0], "truck_model": "CL-800",
                 "load_case": "truck", "dla_override": 0.25,

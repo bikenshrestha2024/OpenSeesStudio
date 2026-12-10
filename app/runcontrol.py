@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel,
+                               QPushButton, QVBoxLayout)
 
 from . import theme
 from .dialogs import BaseDialog, hint
@@ -47,6 +47,25 @@ def hinge_elements(project: Project) -> list[int]:
     return [e for e, h in project.hinge_assignments.items()
             if h in usable and e in project.elements
             and project.elements[e].kind == "beam"]
+
+
+def valid_moving_load_cases(project: Project) -> list[str]:
+    """Return names of moving-load cases that reference existing vehicles and lanes."""
+    valid = []
+    for name in sorted(project.live_load_cases):
+        case = project.live_load_cases[name]
+        scs = case.effective_subcases()
+        if not scs:
+            continue
+        ok = all(
+            sc.vehicle_tag in project.vehicles
+            and bool(sc.lane_tags)
+            and all(lt in project.lanes for lt in sc.lane_tags)
+            for sc in scs
+        )
+        if ok:
+            valid.append(name)
+    return valid
 
 
 class RunControlDialog(BaseDialog):
@@ -100,6 +119,26 @@ class RunControlDialog(BaseDialog):
                   f"{case.name}: {case.combination}, {len(case.periods)} points, "
                   f"{case.n_modes} modes", rs_ok,
                   checked=bool(project.settings.get("rs_configured", False)))
+        ml_cases = valid_moving_load_cases(project)
+        ml_ok = bool(project.elements and ml_cases)
+        ml_detail = (
+            f"{len(ml_cases)} moving load case(s) ready"
+            if ml_ok else
+            "Requires a Moving Load Case with vehicles and lanes (Load > Live Load Case)"
+        )
+        self._add("moving_load", "Moving load analysis", ml_detail, ml_ok,
+                  checked=ml_ok)
+        self.moving_load_combo = QComboBox()
+        for cname in ml_cases:
+            self.moving_load_combo.addItem(cname, cname)
+        self.moving_load_combo.setVisible(ml_ok)
+        self.moving_load_combo.setEnabled(ml_ok)
+        if ml_ok:
+            ml_row = QHBoxLayout()
+            ml_row.setContentsMargins(18, 0, 0, 4)
+            ml_row.addWidget(QLabel("Moving load case:"))
+            ml_row.addWidget(self.moving_load_combo, 1)
+            self.body.addLayout(ml_row)
 
         row = QHBoxLayout()
         all_button = QPushButton("Check available")
@@ -146,6 +185,10 @@ class RunControlDialog(BaseDialog):
     def selected(self) -> list[str]:
         return [key for key, (check, _d, enabled) in self.rows.items()
                 if enabled and check.isChecked()]
+
+    def moving_load_case(self) -> str:
+        data = self.moving_load_combo.currentData()
+        return str(data or "")
 
     def pushover_config(self) -> dict:
         cfg = dict(self.project.pushover_settings())

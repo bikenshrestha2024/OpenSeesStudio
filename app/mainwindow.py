@@ -4877,82 +4877,17 @@ class MainWindow(QMainWindow):
             viewport=self.viewport, initial_step=initial_step, parent=self,
         )
         accepted = bool(dlg.exec())
-        if not accepted and not dlg.renumbered_model and not dlg.exported_static_cases:
+        if not accepted and not dlg.renumbered_model:
             return
-
-        if dlg.results_3d is not None:
-            res3d = dlg.results_3d
-            self.live_load_3d_results = res3d
-            self.live_load_results = None
-            self.live_load_geometry = None
-            for name in ("LL Max", "LL Min", "LL All"):
-                if name not in self.project.cases:
-                    self.project.cases[name] = LoadCase(name, "Live")
-            max_sr = res3d.max_static_results()
-            min_sr = res3d.min_static_results()
-            self.static_cache["LL Max"] = max_sr
-            self.static_cache["LL Min"] = min_sr
-            self.static_cache["LL All"] = max_sr
-            self.static_results = max_sr
-            self.live_load_modes = {
-                "LL Max": ("3d", "max"),
-                "LL Min": ("3d", "min"),
-                "LL All": ("3d", "both"),
-            }
-            self._commit("3D Moving load analysis")
-            self._refresh_results_panel()
-            self.results_scenario = "LL All"
-            self.scenario_combo.setCurrentText("LL All")
-            if hasattr(self, "results_panel"):
-                self.results_panel.set_current_scenario("LL All")
-                self.results_panel.component_boxes["My"].setChecked(True)
-                self.results_panel.component_boxes["Vz"].setChecked(False)
-                self.results_panel.component_boxes["Mz"].setChecked(False)
-            self._show_tabbed_dock(
-                self.results_dock, (self.groups_dock, self.props_dock))
-            self._apply_beam_diagram()
-            self._log(res3d.summary())
-            self._status("3D moving-load envelopes applied to the model")
-            return
-
-        if dlg.results_1d is not None:
-            result = dlg.results_1d
-            self.live_load_3d_results = None
-            for name in ("LL Max", "LL Min", "LL All"):
-                if name not in self.project.cases:
-                    self.project.cases[name] = LoadCase(name, "Live")
-            self.project.settings["live_load"] = result.config.__dict__
-            self.live_load_results = result
-            self.live_load_geometry = dlg.chain_geometry
-            self.live_load_modes = {
-                "LL Max": ("truck", "max"),
-                "LL Min": ("truck", "min"),
-                "LL All": ("envelope", "both"),
-            }
-            self._commit("Live load analysis")
-            self._refresh_results_panel()
-            self.results_scenario = "LL All"
-            self.scenario_combo.setCurrentText("LL All")
-            if hasattr(self, "results_panel"):
-                self.results_panel.set_current_scenario("LL All")
-                self.results_panel.component_boxes["My"].setChecked(True)
-                self.results_panel.component_boxes["Vz"].setChecked(True)
-                self.results_panel.component_boxes["Mz"].setChecked(False)
-            self._show_tabbed_dock(
-                self.results_dock, (self.groups_dock, self.props_dock))
-            self._apply_beam_diagram()
-            self._log(result.summary())
-            self._status("Live-load envelopes applied to the model")
-            return
-
         self._commit("Updated moving load definitions")
         self.viewport.update()
         self._log(
             f"Moving load data: {len(self.project.vehicles)} vehicle(s), "
             f"{len(self.project.lanes)} lane(s), "
-            f"{len(self.project.live_load_cases)} case(s)."
+            f"{len(self.project.live_load_cases)} case(s). "
+            "Run from Analysis > Run Analysis."
         )
-        self._status("Moving load definitions updated")
+        self._status("Moving load definitions updated — run via Analysis > Run Analysis")
 
     def vehicle_definitions(self) -> None:
         self.moving_load_manager(0)
@@ -5216,12 +5151,66 @@ class MainWindow(QMainWindow):
             jobs.append(("response_spectrum", {},
                          "Response-spectrum analysis",
                          self._response_spectrum_finished))
+        if "moving_load" in selected:
+            jobs.append(("moving_load", {"case_name": dlg.moving_load_case()},
+                         "Moving load analysis",
+                         self._moving_load_finished))
         self._log("Run control: " + ", ".join(selected))
         for kind, config, title, callback in jobs:
             if self.analysis_runner is not None and self.analysis_runner.is_running:
                 break
             self._run_analysis(kind, config, title, callback)
         self._status(f"Analysis run control finished ({len(jobs)} job(s))")
+
+    def _moving_load_finished(self, res) -> None:
+        from .live_load import MovingLoad3DResults
+
+        for name in ("LL Max", "LL Min", "LL All"):
+            if name not in self.project.cases:
+                self.project.cases[name] = LoadCase(name, "Live")
+        if isinstance(res, MovingLoad3DResults):
+            self.live_load_3d_results = res
+            self.live_load_results = None
+            self.live_load_geometry = None
+            max_sr = res.max_static_results()
+            min_sr = res.min_static_results()
+            self.static_cache["LL Max"] = max_sr
+            self.static_cache["LL Min"] = min_sr
+            self.static_cache["LL All"] = max_sr
+            self.static_results = max_sr
+            self.live_load_modes = {
+                "LL Max": ("3d", "max"),
+                "LL Min": ("3d", "min"),
+                "LL All": ("3d", "both"),
+            }
+            self._log(res.summary())
+            self._status(f"3D moving-load analysis '{res.case_name}' complete")
+        elif isinstance(res, dict) and res.get("mode") == "1d":
+            result = res["results"]
+            self.live_load_3d_results = None
+            self.live_load_results = result
+            self.live_load_geometry = res.get("geometry")
+            self.live_load_modes = {
+                "LL Max": ("truck", "max"),
+                "LL Min": ("truck", "min"),
+                "LL All": ("envelope", "both"),
+            }
+            self._log(result.summary())
+            self._status("1D moving-load analysis complete")
+        else:
+            return
+        self._set_locked(True)
+        self._refresh_results_panel()
+        self.results_scenario = "LL All"
+        self.scenario_combo.setCurrentText("LL All")
+        if hasattr(self, "results_panel"):
+            self.results_panel.set_current_scenario("LL All")
+            self.results_panel.component_boxes["My"].setChecked(True)
+            self.results_panel.component_boxes["Vz"].setChecked(False)
+            self.results_panel.component_boxes["Mz"].setChecked(False)
+        self._show_tabbed_dock(
+            self.results_dock, (self.groups_dock, self.props_dock))
+        self._apply_beam_diagram()
 
     def run_static(self) -> None:
         scenario = self._scenario()

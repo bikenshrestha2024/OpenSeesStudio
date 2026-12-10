@@ -167,7 +167,7 @@ class VehicleDialog(BaseDialog):
         axle_row.addWidget(self.remove_axle_btn)
         axle_row.addStretch(1)
         right.addLayout(axle_row)
-        apply = QPushButton("Add / update vehicle")
+        apply = QPushButton("Add Vehicle")
         apply.setDefault(True)
         apply.clicked.connect(self._apply)
         right.addWidget(apply)

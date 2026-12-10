@@ -1587,8 +1587,10 @@ check("Renumber nodes remaps element connectivity",
       1 if p_rn.elements[1].nodes == [1, 2] and p_rn.elements[2].nodes == [2, 3] else 0, 1, 0)
 
 # 6. 3D OpenSees Moving-Load Engine: vertical-curve 3-girder grillage + MPF + export
+from app.model import default_vehicles as _default_vehicles  # noqa: E402
 p_vc = default_project()
 p_vc.nodes.clear(); p_vc.elements.clear(); p_vc.lanes.clear()
+p_vc.vehicles = _default_vehicles()
 p_vc.nodal_loads.clear(); p_vc.elem_loads.clear()
 xs_vc = [0.0, 2500.0, 5000.0, 7500.0, 10000.0, 12500.0, 15000.0, 17500.0, 20000.0]
 ys_vc = [0.0, 3000.0, 6000.0]
