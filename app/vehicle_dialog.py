@@ -130,6 +130,7 @@ class VehicleDialog(BaseDialog):
         self.name = QLineEdit("CL-625")
         self.model = QComboBox()
         for label, key in (("CL-625", "CL-625"), ("BCL-625", "BCL-625"),
+                           ("CL-800", "CL-800"),
                            ("Custom vehicle / train", "Custom")):
             self.model.addItem(label, key)
         self.bcl_subdivision = QComboBox()
@@ -227,7 +228,7 @@ class VehicleDialog(BaseDialog):
         self.bcl_subdivision.setCurrentIndex(max(
             0, self.bcl_subdivision.findData(vehicle.bcl_subdivision)))
         rows = [Axle(a, s) for a, s in vehicle.axles] or preset_axles(
-            vehicle.model if vehicle.model in ("CL-625", "BCL-625") else "CL-625")
+            vehicle.model if vehicle.model in ("CL-625", "BCL-625", "CL-800") else "CL-625")
         self._fill_axles(rows, vehicle.model == "Custom")
         self._sync_controls()
 
@@ -304,6 +305,9 @@ class VehicleDialog(BaseDialog):
             self.caption.setText(
                 "BCL-625: five axles; axle 3-4 gap is enveloped from 6.6 m to "
                 "18 m. The schematic shows the 6.6 m base gap.")
+        elif model == "CL-800":
+            self.caption.setText(
+                "CL-800: five fixed axles (1.28x CL-625), 64 + 160 + 160 + 224 + 192 kN.")
         else:
             self.caption.setText("Custom vehicle: edit loads and spacing below.")
 
@@ -311,8 +315,8 @@ class VehicleDialog(BaseDialog):
         model = self.model.currentData()
         if model == "Custom":
             self.diagram.set_axles(self._axles())
-        elif model == "BCL-625":
-            self.diagram.set_axles(preset_axles("BCL-625"))
+        elif model in ("CL-625", "BCL-625", "CL-800"):
+            self.diagram.set_axles(preset_axles(str(model)))
         else:
             self.diagram.set_axles(preset_axles("CL-625"))
 

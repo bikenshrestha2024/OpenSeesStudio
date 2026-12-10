@@ -351,6 +351,158 @@ class SubdivideDialog(BaseDialog):
         return self.divisions.value()
 
 
+class RenumberDialog(BaseDialog):
+    """Renumber elements or nodes sequentially along a path or coordinate axes."""
+
+    def __init__(self, project: Project,
+                 selected_elements: Optional[List[int]] = None,
+                 selected_nodes: Optional[List[int]] = None,
+                 parent=None) -> None:
+        super().__init__("Renumber Elements / Nodes", parent, 540)
+        from .renumber import AXIS_CHOICES, sort_element_path, sort_elements_by_axes, sort_nodes_by_axes
+
+        self.project = project
+        self.selected_elements = [int(t) for t in (selected_elements or [])
+                                  if int(t) in project.elements]
+        self.selected_nodes = [int(t) for t in (selected_nodes or [])
+                               if int(t) in project.nodes]
+        self._sort_path = sort_element_path
+        self._sort_elems = sort_elements_by_axes
+        self._sort_nodes = sort_nodes_by_axes
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self.target = QComboBox()
+        if self.selected_elements:
+            self.target.addItem(
+                f"Selected elements ({len(self.selected_elements)})", "sel_elements")
+        self.target.addItem(f"All elements ({len(project.elements)})", "all_elements")
+        if self.selected_nodes:
+            self.target.addItem(
+                f"Selected nodes ({len(self.selected_nodes)})", "sel_nodes")
+        self.target.addItem(f"All nodes ({len(project.nodes)})", "all_nodes")
+
+        self.order_mode = QComboBox()
+        self.order_mode.addItem("Along connected path (traffic direction)", "path")
+        self.order_mode.addItem("By coordinate axes (1st → 2nd → 3rd)", "axes")
+
+        self.start_tag = int_spin(1, 1, 1000000)
+        self.step = int_spin(1, 1, 1000)
+        self.axis1 = QComboBox()
+        self.axis2 = QComboBox()
+        self.axis3 = QComboBox()
+        for ax in AXIS_CHOICES:
+            self.axis1.addItem(ax, ax)
+            self.axis2.addItem(ax, ax)
+            self.axis3.addItem(ax, ax)
+        self.axis1.setCurrentText("+X")
+        self.axis2.setCurrentText("+Y")
+        self.axis3.setCurrentText("+Z")
+
+        ax_row = QHBoxLayout()
+        ax_row.addWidget(QLabel("1st:")); ax_row.addWidget(self.axis1)
+        ax_row.addWidget(QLabel("2nd:")); ax_row.addWidget(self.axis2)
+        ax_row.addWidget(QLabel("3rd:")); ax_row.addWidget(self.axis3)
+
+        form.addRow("Target", self.target)
+        form.addRow("Ordering", self.order_mode)
+        form.addRow("Start tag", self.start_tag)
+        form.addRow("Increment", self.step)
+        form.addRow("Sort axes", ax_row)
+        self.body.addLayout(form)
+
+        self.preview_label = QLabel()
+        self.preview_label.setStyleSheet(f"color:{theme.ACCENT_DARK}; font-weight:600;")
+        self.body.addWidget(self.preview_label)
+
+        self.preview_table = QTableWidget(0, 3)
+        self.preview_table.setHorizontalHeaderLabels(["Order", "Current Tag", "New Tag"])
+        self.preview_table.verticalHeader().setVisible(False)
+        self.preview_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.preview_table.horizontalHeader().setStretchLastSection(True)
+        self.preview_table.setMaximumHeight(190)
+        self.body.addWidget(self.preview_table)
+        self.body.addWidget(hint(
+            "All element loads, nodal loads, supports, springs, constraints, hinges, "
+            "traffic lanes, and groups are automatically updated to the new tags."))
+
+        for w in (self.target, self.order_mode, self.axis1, self.axis2, self.axis3):
+            w.currentIndexChanged.connect(self._refresh_preview)
+        self.start_tag.valueChanged.connect(self._refresh_preview)
+        self.step.valueChanged.connect(self._refresh_preview)
+        self._refresh_preview()
+        self.buttons("Renumber")
+
+    def ordered_tags(self) -> Tuple[str, List[int]]:
+        tgt = str(self.target.currentData())
+        mode = str(self.order_mode.currentData())
+        axes = (self.axis1.currentText(), self.axis2.currentText(), self.axis3.currentText())
+        if tgt in ("sel_nodes", "all_nodes"):
+            tags = self.selected_nodes if tgt == "sel_nodes" else sorted(self.project.nodes)
+            return "nodes", self._sort_nodes(self.project, tags, axes)
+        tags = self.selected_elements if tgt == "sel_elements" else sorted(self.project.elements)
+        if mode == "path":
+            res = self._sort_path(self.project, tags, axis=axes[0])
+            if res is not None and (len(res["element_tags"]) >= 2 or len(tags) <= 1):
+                return "elements", list(res["element_tags"])
+        return "elements", self._sort_elems(self.project, tags, axes)
+
+    @property
+    def entity_kind(self) -> str:
+        tgt = str(self.target.currentData())
+        return "nodes" if tgt in ("sel_nodes", "all_nodes") else "elements"
+
+    def apply_renumber(self) -> Dict[int, int]:
+        from .renumber import renumber_elements, renumber_nodes
+        kind, ordered = self.ordered_tags()
+        if not ordered:
+            return {}
+        if kind == "nodes":
+            return renumber_nodes(
+                self.project, ordered,
+                start_tag=self.start_tag.value(), step=self.step.value(),
+            )
+        return renumber_elements(
+            self.project, ordered,
+            start_tag=self.start_tag.value(), step=self.step.value(),
+        )
+
+    def _refresh_preview(self) -> None:
+        tgt = str(self.target.currentData())
+        is_nodes = tgt in ("sel_nodes", "all_nodes")
+        if is_nodes and self.order_mode.currentData() == "path":
+            self.order_mode.blockSignals(True)
+            self.order_mode.setCurrentIndex(1)
+            self.order_mode.blockSignals(False)
+        is_path = (self.order_mode.currentData() == "path" and not is_nodes)
+        self.axis2.setEnabled(not is_path)
+        self.axis3.setEnabled(not is_path)
+
+        kind, ordered = self.ordered_tags()
+        s0 = self.start_tag.value()
+        st = self.step.value()
+        self.preview_label.setText(
+            f"Will renumber {len(ordered)} {kind[:-1]}(s): {s0} .. {s0 + max(len(ordered) - 1, 0) * st}"
+        )
+        show = ordered[:25]
+        self.preview_table.setRowCount(len(show))
+        for i, old in enumerate(show):
+            new_t = s0 + i * st
+            for c, val in enumerate((str(i + 1), str(old), str(new_t))):
+                item = QTableWidgetItem(val)
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.preview_table.setItem(i, c, item)
+
+    def spec(self) -> dict:
+        kind, ordered = self.ordered_tags()
+        return {
+            "entity": kind,
+            "ordered_tags": ordered,
+            "start_tag": self.start_tag.value(),
+            "step": self.step.value(),
+        }
+
+
 class MeshShellDialog(BaseDialog):
     """OpenSees shell meshing dialog (block2D, mesh('quad'), mesh('tri'), structured tri)."""
 

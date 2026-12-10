@@ -350,17 +350,30 @@ HELP_TOPICS: Tuple[HelpTopic, ...] = (
     HelpTopic(
         "live_load",
         "Loads & Live Load",
-        "Bridge Live Load, Vehicles & Lanes",
-        "live load bridge moving truck cl-625 bcl-625 lane wheel envelope dla",
+        "Bridge Moving / Live Load, Vehicles & 3D Lanes",
+        "live load bridge moving truck cl-625 bcl-625 cl-800 lane wheel envelope dla mpf renumber vertical curve transverse distribution",
         """
-        <p>Use the <b>Load</b> tab to run CSA S6-19 moving-truck bridge live-load analyses:</p>
+        <p>Use the <b>Load &gt; Live load</b> ribbon group to open the guided 3-step
+        <b>Moving Load Manager</b> for CSA S6-19 bridge live-load analysis:</p>
         <ol>
-          <li><b>Vehicles</b>: Use built-in <b>CL-625</b> / <b>BCL-625</b> trucks or define custom
-              axle loads and spacings.</li>
-          <li><b>Lanes</b>: Define straight or multi-point traffic lanes from coordinates, selected
-              nodes, or an element chain, with optional lateral offset.</li>
-          <li><b>Live Load Case / Envelopes</b>: Sweeps the vehicle + lane UDL across the spans with
-              Dynamic Load Allowance (DLA) and plots max/min moment, shear, and reaction envelopes.</li>
+          <li><b>Step 1 — Vehicles</b>: Built-in <b>CL-625</b> (50/125/125/175/150 kN),
+              <b>BCL-625</b> (50/140/140/175/120 kN with 6.6–18.0 m variable spacing),
+              and <b>CL-800</b> (64/160/160/224/192 kN) presets plus a Custom vehicle editor
+              with live elevation and plan wheel-footprint diagrams, transverse wheel gauge
+              (1.80 m), clearance width (3.00 m), and accompanying lane load (0.80×truck + 9.0 kN/m).</li>
+          <li><b>Step 2 — Traffic Lanes</b>: Configure 3D lanes (straight, curved, or vertical
+              crest/sag profiles with superelevation), lane width, lateral eccentricity/offset,
+              wheel spacing, traffic direction (Both / Forward / Backward), and transverse
+              load distribution (Auto, Multi-Girder Lever Rule, Cross-Beam, Direct 3D Shell,
+              Single-Girder Eccentric Spine, or 1D Beam). Includes <b>Auto-Sort Selected Elements</b>
+              (even on branched grillages), one-click <b>Renumber Path</b>, and real-time 3D
+              viewport preview of the shaded lane ribbon and wheel tracks.</li>
+          <li><b>Step 3 — Moving Load Cases</b>: Combine vehicles, multiple lanes, scale factors,
+              min/max loaded lanes, CSA S6-19 Cl. 3.8.4.5 DLA (with Cl. 3.8.4.1(a) unfavorable
+              axle neglect and Cl. 3.8.4.5.4 0.70× wood reduction), and Table 3.6 Multi-Presence
+              Factors (1.00 / 0.90 / 0.80 / 0.70 / 0.60 / 0.55). Solve full 3D OpenSeesPy
+              envelopes across all girders, view 3D envelopes in the viewport, or export any
+              governing truck placement to a static OpenSees load case.</li>
         </ol>
         """,
     ),
@@ -557,6 +570,7 @@ DIALOG_TOPIC_MAP: Dict[str, str] = {
     "MeshSolidDialog": "meshing",
     "CopyDialog": "modify",
     "MirrorDialog": "modify",
+    "RenumberDialog": "modify",
     "TablesDialog": "modify",
     "WizardDialog": "wizards",
     "MaterialDialog": "materials",
@@ -572,6 +586,7 @@ DIALOG_TOPIC_MAP: Dict[str, str] = {
     "ElementLoadDialog": "load_cases",
     "SelfWeightDialog": "load_cases",
     "CombinationDialog": "load_cases",
+    "MovingLoadDialog": "live_load",
     "LiveLoadDialog": "live_load",
     "LiveLoadCaseDialog": "live_load",
     "VehicleDialog": "live_load",

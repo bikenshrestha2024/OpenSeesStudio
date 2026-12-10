@@ -12,6 +12,7 @@ hidden = [
     "app.aluminum_design",
     "app.concrete_design",
     "app.meshing",
+    "app.renumber",
     "app.steel_design",
     "app.steelsections",
     "app.tcl",

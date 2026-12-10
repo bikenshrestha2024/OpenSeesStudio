@@ -250,10 +250,13 @@ class Viewport(QWidget):
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
+        self.live_load_3d = None
+        self.live_load_3d_components: Tuple[str, ...] = ("My",)
         self.live_load_name = ""
         self.live_load_mode = "both"
         self.live_load_scale = 0.0
         self.live_load_fill = True
+        self.lane_preview = None
 
         self.design_ratios: Dict[int, float] = {}
         self.design_status: Dict[int, str] = {}
@@ -355,6 +358,7 @@ class Viewport(QWidget):
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
+        self.live_load_3d = None
         self.update()
 
     def set_modal_results(self, res: Optional[ModalResults], mode: int = 1) -> None:
@@ -367,6 +371,7 @@ class Viewport(QWidget):
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
+        self.live_load_3d = None
         self.reaction_results = None
         self.reaction_scenario = ""
         self.show_reactions = False
@@ -406,6 +411,7 @@ class Viewport(QWidget):
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
+        self.live_load_3d = None
         self.update()
 
     def clear_diagrams(self) -> None:
@@ -414,6 +420,7 @@ class Viewport(QWidget):
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
+        self.live_load_3d = None
         self.update()
 
     def set_live_load_envelope(self, moment, path, name: str = "LL All",
@@ -450,10 +457,40 @@ class Viewport(QWidget):
             self.show_design_ratios = False
         self.update()
 
+    def set_live_load_3d(self, results, components: Sequence[str] = ("My",),
+                         mode: str = "both", scale: float = 0.0,
+                         fill: bool = True) -> None:
+        """Display 3D multi-element moving-load envelopes across all girders."""
+        self.live_load_3d = results
+        self.live_load_3d_components = tuple(components or ("My",))
+        self.live_load_name = getattr(results, "case_name", "LL 3D") if results else ""
+        self.live_load_mode = mode
+        self.live_load_scale = max(float(scale), 0.0)
+        self.live_load_fill = bool(fill)
+        self.live_load_envelope = None
+        self.live_load_envelopes = {}
+        self.live_load_path = []
+        self.show_diagrams = False
+        if results is not None:
+            self.design_ratios.clear()
+            self.design_status.clear()
+            self.show_design_ratios = False
+        self.update()
+
     def clear_live_load_envelope(self) -> None:
         self.live_load_envelope = None
         self.live_load_envelopes = {}
         self.live_load_path = []
+        self.live_load_3d = None
+        self.update()
+
+    def set_lane_preview(self, lane) -> None:
+        """Show a real-time 3D preview of a lane being created or edited."""
+        self.lane_preview = lane
+        self.update()
+
+    def clear_lane_preview(self) -> None:
+        self.lane_preview = None
         self.update()
 
     def set_reaction_results(self, res: Optional[StaticResults],
@@ -860,11 +897,13 @@ class Viewport(QWidget):
             self._draw_diagrams(p, w, h)
 
         # ---- traffic lanes ---------------------------------------------
-        if self.show_lanes:
+        if self.show_lanes or self.lane_preview is not None:
             self._draw_lanes(p, w, h)
 
         # ---- moving-load envelope --------------------------------------
-        if self.live_load_envelope and self.live_load_path:
+        if self.live_load_3d is not None:
+            self._draw_live_load_3d_envelope(p, w, h)
+        elif self.live_load_envelope and self.live_load_path:
             self._draw_live_load_envelope(p, w, h)
 
         # ---- loads -----------------------------------------------------
@@ -1357,45 +1396,211 @@ class Viewport(QWidget):
                        UNITS.moment_unit if c in MOMENT_COMPONENTS else UNITS.force_unit)
             y += fm.height() + 3
 
-    def _draw_lanes(self, p: QPainter, w: int, h: int) -> None:
-        """Draw traffic lane centerlines and CL-625 wheel lines in plan."""
-        if not self.project or not self.project.lanes:
+    def _draw_live_load_3d_envelope(self, p: QPainter, w: int, h: int) -> None:
+        """Draw 3D multi-element moving-load max/min envelopes across all beams."""
+        res = self.live_load_3d
+        if not self.project or res is None or not res.element_max:
             return
+        mode = self.live_load_mode
+        (x0, y0, z0), (x1, y1, z1) = self.project.bbox()
+        diag = max(math.dist((x0, y0, z0), (x1, y1, z1)), 1.0)
+        user_scale = self.live_load_scale if self.live_load_scale > 0 else 1.0
         cam = self.camera
-        gauge = 1800.0
-        for lane in self.project.lanes.values():
-            pts = lane.shifted_points()
-            projected = [cam.project(point, w, h) for point in pts]
-            if len(projected) < 2 or any(s is None for s in projected):
+        stations = list(res.stations)
+        comps = [c for c in self.live_load_3d_components if c in ("My", "Mz", "Vz", "Vy", "Fx", "Mx")]
+        if not comps:
+            comps = ["My"]
+
+        colors = {
+            "My": ("#0f6fb8", "#c92a2a"),
+            "Mz": ("#0284c7", "#dc2626"),
+            "Vz": ("#7c5cbf", "#e8622c"),
+            "Vy": ("#6d28d9", "#ea580c"),
+            "Fx": ("#059669", "#b91c1c"),
+            "Mx": ("#0d9488", "#be123c"),
+        }
+        legend_rows = []
+        for comp in comps:
+            max_abs = 0.0
+            for et, cmap in res.element_max.items():
+                vals_hi = cmap.get(comp)
+                vals_lo = res.element_min.get(et, {}).get(comp)
+                if not vals_hi or not vals_lo:
+                    continue
+                if mode in ("max", "both"):
+                    max_abs = max(max_abs, max(abs(v) for v in vals_hi))
+                if mode in ("min", "both"):
+                    max_abs = max(max_abs, max(abs(v) for v in vals_lo))
+            if max_abs <= 1e-12:
                 continue
-            # Offset the drawn centerline in screen space so a lane centred on
-            # a girder is not hidden by the member and its diagram.
-            offset_pts = [(s[0], s[1] + 12.0) for s in projected]
-            p.setPen(QPen(QColor("#9aa9b9"), 1.0, Qt.DashLine))
-            p.drawLine(QPointF(projected[0][0], projected[0][1]),
-                       QPointF(offset_pts[0][0], offset_pts[0][1]))
-            p.drawLine(QPointF(projected[-1][0], projected[-1][1]),
-                       QPointF(offset_pts[-1][0], offset_pts[-1][1]))
-            p.setPen(QPen(QColor("#16a34a"), 3.0))
-            p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in offset_pts]))
-            for point in (offset_pts[0], offset_pts[-1]):
-                p.setBrush(QBrush(QColor("#16a34a")))
-                p.setPen(Qt.NoPen)
-                p.drawEllipse(QPointF(point[0], point[1]), 3.5, 3.5)
+            factor = 0.10 * diag / max_abs * user_scale
+            max_color, min_color = colors.get(comp, ("#0f6fb8", "#c92a2a"))
+            for et, cmap in res.element_max.items():
+                e = self.project.elements.get(et)
+                if e is None or not self.is_element_visible(et, e) or len(e.nodes) < 2:
+                    continue
+                vals_hi = cmap.get(comp)
+                vals_lo = res.element_min.get(et, {}).get(comp)
+                if not vals_hi or not vals_lo:
+                    continue
+                pa = self.project.node_xyz(e.nodes[0])
+                pb = self.project.node_xyz(e.nodes[1])
+                n_pts = min(len(stations), len(vals_hi), len(vals_lo))
+                if n_pts < 2:
+                    continue
+                mx_pts, mn_pts = [], []
+                for idx in range(n_pts):
+                    u = stations[idx]
+                    bx = pa[0] + u * (pb[0] - pa[0])
+                    by = pa[1] + u * (pb[1] - pa[1])
+                    bz = pa[2] + u * (pb[2] - pa[2])
+                    if mode in ("max", "both"):
+                        s = cam.project((bx, by, bz + vals_hi[idx] * factor), w, h)
+                        if s:
+                            mx_pts.append(s)
+                    if mode in ("min", "both"):
+                        s = cam.project((bx, by, bz + vals_lo[idx] * factor), w, h)
+                        if s:
+                            mn_pts.append(s)
+                if self.live_load_fill and mode == "both" and len(mx_pts) == len(mn_pts) >= 2:
+                    poly = QPolygonF([QPointF(s[0], s[1]) for s in mx_pts]
+                                     + [QPointF(s[0], s[1]) for s in reversed(mn_pts)])
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QBrush(QColor(15, 111, 184, 24)))
+                    p.drawPolygon(poly)
+                    p.setBrush(Qt.NoBrush)
+                if len(mx_pts) >= 2:
+                    p.setPen(QPen(QColor(max_color), 2.0))
+                    p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in mx_pts]))
+                if len(mn_pts) >= 2:
+                    p.setPen(QPen(QColor(min_color), 2.0, Qt.DashLine))
+                    p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in mn_pts]))
+            legend_rows.append((comp, max_color, min_color))
+
+        if not legend_rows:
+            return
+        title = f"{self.live_load_name} (3D envelope)"
+        p.setFont(QFont("Segoe UI", 8))
+        fm = p.fontMetrics()
+        rows = [title] + [f"{comp} max/min" for comp, _a, _b in legend_rows]
+        bw = max(fm.horizontalAdvance(s) for s in rows) + 46
+        bh = 10 + len(rows) * (fm.height() + 3) + 4
+        bx = w - bw - 12
+        p.setPen(QPen(QColor(theme.BORDER), 1.0))
+        p.setBrush(QBrush(QColor(255, 255, 255, 225)))
+        p.drawRoundedRect(QRectF(bx, 10, bw, bh), 4, 4)
+        p.setPen(QPen(QColor(theme.ACCENT_DARK)))
+        p.drawText(QPointF(bx + 10, 24), title)
+        y = 24 + fm.height() + 3
+        for comp, max_color, min_color in legend_rows:
+            p.setPen(QPen(QColor(max_color), 2.2))
+            p.drawLine(QPointF(bx + 10, y - 4), QPointF(bx + 24, y - 4))
+            p.setPen(QPen(QColor(min_color), 2.2, Qt.DashLine))
+            p.drawLine(QPointF(bx + 28, y - 4), QPointF(bx + 42, y - 4))
+            p.setPen(QPen(QColor("#41566e")))
+            p.drawText(QPointF(bx + 48, y), f"{comp} max/min")
+            y += fm.height() + 3
+
+    def _draw_one_lane(self, p: QPainter, w: int, h: int, lane,
+                       is_preview: bool = False) -> None:
+        """Render a single traffic lane in true 3D (ribbon, wheel tracks, arrows)."""
+        cam = self.camera
+        lift_ribbon = 25.0
+        lift_center = 32.0
+        lift_wheel = 35.0
+
+        # 1. Shaded 3D lane width ribbon footprint
+        width = max(float(getattr(lane, "width", 3000.0) or 3000.0), 500.0)
+        edge_l, edge_r = lane.ribbon_edges(width, lift_mm=lift_ribbon)
+        scr_el = [cam.project(pt, w, h) for pt in edge_l]
+        scr_er = [cam.project(pt, w, h) for pt in edge_r]
+        if (len(scr_el) >= 2 and len(scr_er) == len(scr_el)
+                and all(s is not None for s in scr_el)
+                and all(s is not None for s in scr_er)):
+            fill_col = QColor(14, 165, 233, 52) if is_preview else QColor(22, 163, 74, 34)
+            edge_col = QColor("#0284c7") if is_preview else QColor(22, 163, 74, 150)
+            poly = QPolygonF(
+                [QPointF(s[0], s[1]) for s in scr_el]
+                + [QPointF(s[0], s[1]) for s in reversed(scr_er)]
+            )
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(fill_col))
+            p.drawPolygon(poly)
             p.setBrush(Qt.NoBrush)
-            left, right = lane.wheel_paths(gauge)
-            for line, dy in ((left, 4.0), (right, 20.0)):
+            p.setPen(QPen(edge_col, 1.2, Qt.DotLine))
+            p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in scr_el]))
+            p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in scr_er]))
+
+        # 2. True 3D centerline
+        pts = lane.shifted_points(lift_mm=lift_center)
+        projected = [cam.project(point, w, h) for point in pts]
+        if len(projected) < 2 or any(s is None for s in projected):
+            return
+        center_col = QColor("#0284c7") if is_preview else QColor("#16a34a")
+        p.setPen(QPen(center_col, 2.8 if is_preview else 2.4))
+        p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in projected]))
+        for pt in (projected[0], projected[-1]):
+            p.setBrush(QBrush(center_col))
+            p.setPen(Qt.NoPen)
+            p.drawEllipse(QPointF(pt[0], pt[1]), 3.5, 3.5)
+        p.setBrush(Qt.NoBrush)
+
+        # 3. Direction chevron arrow(s) on centerline
+        dmode = str(getattr(lane, "direction_mode", "both") or "both").lower()
+        mid_idx = max(0, len(projected) // 2 - 1)
+        pa, pb = projected[mid_idx], projected[mid_idx + 1]
+        dx, dy = pb[0] - pa[0], pb[1] - pa[1]
+        seg_l = math.hypot(dx, dy)
+        if seg_l > 8.0:
+            ux, uy = dx / seg_l, dy / seg_l
+            px, py = -uy, ux
+            mx, my = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+            p.setPen(QPen(center_col, 2.0))
+            if dmode in ("forward", "both"):
+                tip_x, tip_y = mx + ux * 8.0, my + uy * 8.0
+                p.drawLine(QPointF(tip_x, tip_y),
+                           QPointF(tip_x - ux * 7.0 + px * 4.5, tip_y - uy * 7.0 + py * 4.5))
+                p.drawLine(QPointF(tip_x, tip_y),
+                           QPointF(tip_x - ux * 7.0 - px * 4.5, tip_y - uy * 7.0 - py * 4.5))
+            if dmode in ("backward", "both"):
+                tip_x, tip_y = mx - ux * 8.0, my - uy * 8.0
+                p.drawLine(QPointF(tip_x, tip_y),
+                           QPointF(tip_x + ux * 7.0 + px * 4.5, tip_y + uy * 7.0 + py * 4.5))
+                p.drawLine(QPointF(tip_x, tip_y),
+                           QPointF(tip_x + ux * 7.0 - px * 4.5, tip_y + uy * 7.0 - py * 4.5))
+
+        # 4. True 3D left & right wheel tracks
+        gauge = float(getattr(lane, "wheel_spacing", 1800.0) or 1800.0)
+        if gauge > 10.0:
+            left, right = lane.wheel_paths(gauge, lift_mm=lift_wheel)
+            wheel_col = QColor("#0369a1") if is_preview else QColor("#7c5cbf")
+            for line in (left, right):
                 screen = [cam.project(point, w, h) for point in line]
                 if len(screen) >= 2 and all(s is not None for s in screen):
-                    p.setPen(QPen(QColor("#7c5cbf"), 1.5, Qt.DashLine))
-                    p.drawPolyline(QPolygonF([
-                        QPointF(s[0], s[1] + dy) for s in screen]))
-            label = lane.name
-            if abs(lane.offset) > 1e-9:
-                label += f"  ({lane.offset / 1000.0:+.2f} m)"
-            p.setFont(QFont("Segoe UI", 7))
-            p.setPen(QPen(QColor("#166534")))
-            p.drawText(QPointF(offset_pts[0][0] + 6, offset_pts[0][1] - 6), label)
+                    p.setPen(QPen(wheel_col, 1.6, Qt.DashLine))
+                    p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in screen]))
+
+        # 5. Lane label
+        arrow_sym = {"forward": "→", "backward": "←", "both": "↔"}.get(dmode, "↔")
+        label = f"{lane.name} {arrow_sym}"
+        if abs(lane.offset) > 1e-9:
+            label += f"  (e={lane.offset / 1000.0:+.2f} m)"
+        if is_preview:
+            label = f"[Preview] {label}"
+        p.setFont(QFont("Segoe UI", 7, QFont.Bold if is_preview else QFont.Normal))
+        p.setPen(QPen(QColor("#0369a1") if is_preview else QColor("#166534")))
+        p.drawText(QPointF(projected[0][0] + 6, projected[0][1] - 6), label)
+
+    def _draw_lanes(self, p: QPainter, w: int, h: int) -> None:
+        """Draw traffic lane 3D ribbons, centerlines, direction arrows, and wheel tracks."""
+        if self.project and self.project.lanes and self.show_lanes:
+            preview_tag = getattr(self.lane_preview, "tag", None)
+            for lane in self.project.lanes.values():
+                if preview_tag is not None and lane.tag == preview_tag:
+                    continue
+                self._draw_one_lane(p, w, h, lane, is_preview=False)
+        if self.lane_preview is not None:
+            self._draw_one_lane(p, w, h, self.lane_preview, is_preview=True)
 
     def _draw_design_labels(self, p: QPainter, proj) -> None:
         if not self.project or not self.design_ratios:

@@ -66,14 +66,42 @@ class Node:
                     [_f(s) for s in d.get("spring", [0.0] * 6)])
 
 
+LANE_DIRECTIONS = ("both", "forward", "backward")
+LANE_DISTRIBUTION_MODES = (
+    "auto",
+    "lever_rule",
+    "cross_beam",
+    "direct_3d",
+    "spine_eccentric",
+    "1d_beam",
+)
+CSA_S6_19_MPF: Tuple[float, ...] = (1.00, 0.90, 0.80, 0.70, 0.60, 0.55)
+
+
+def _norm3(v: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if n <= 1e-12:
+        return (1.0, 0.0, 0.0)
+    return (v[0] / n, v[1] / n, v[2] / n)
+
+
+def _cross3(a: Tuple[float, float, float],
+            b: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
 @dataclass
 class Lane:
-    """Straight traffic lane in plan.
+    """3D traffic lane (straight, curved in plan, or following a vertical curve).
 
-    Start/end are model coordinates (mm).  ``offset`` is a lateral shift in mm,
-    positive to the left of the start -> end direction.  The lane is used by the
-    live-load sweep to bound truck travel and by the viewport to place the lane
-    and its wheel lines.
+    Start/end and vertices are model coordinates (mm).  ``offset`` (eccentricity)
+    is a lateral shift in mm, positive to the left of the start -> end direction.
+    ``width`` is the design lane width (mm, default 3000 mm clearance envelope),
+    ``wheel_spacing`` is the transverse wheel gauge (mm, 1800 mm for CL-625/800),
+    ``direction_mode`` is ``"both" | "forward" | "backward"``, and
+    ``distribution_mode`` selects transverse load transfer to 3D bridge elements.
     """
 
     tag: int
@@ -81,9 +109,14 @@ class Lane:
     start: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     end: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     offset: float = 0.0
-    width: float = 0.0
+    width: float = 3000.0
     points: List[Tuple[float, float, float]] = field(default_factory=list)
     element_tags: List[int] = field(default_factory=list)
+    wheel_spacing: float = 1800.0
+    direction_mode: str = "both"
+    distribution_mode: str = "auto"
+    distribution_elements: List[int] = field(default_factory=list)
+    superelevation: float = 0.0  # cross-slope ratio (+ tilts left edge up)
 
     @property
     def path(self) -> List[Tuple[float, float, float]]:
@@ -95,6 +128,12 @@ class Lane:
     def length(self) -> float:
         pts = self.path
         return sum(math.dist(a, b) for a, b in zip(pts[:-1], pts[1:]))
+
+    @property
+    def plan_length(self) -> float:
+        pts = self.path
+        return sum(math.hypot(b[0] - a[0], b[1] - a[1])
+                   for a, b in zip(pts[:-1], pts[1:]))
 
     @property
     def direction(self) -> Tuple[float, float, float]:
@@ -115,38 +154,124 @@ class Lane:
             return (0.0, 1.0, 0.0)
         return (-dy / length, dx / length, 0.0)
 
-    def _vertex_normals(self) -> List[Tuple[float, float, float]]:
+    def _vertex_frames(self) -> List[Tuple[Tuple[float, float, float],
+                                           Tuple[float, float, float],
+                                           Tuple[float, float, float]]]:
+        """Return (T, N_lat, N_up) orthonormal 3D frames at every path vertex.
+
+        ``T`` follows the 3D vertical/horizontal roadway alignment; ``N_lat`` lies
+        horizontally 90 deg left of ``T`` (tilted by ``superelevation`` if set);
+        ``N_up = T x N_lat`` is the local deck normal.
+        """
         pts = self.path
-        normals = []
+        frames = []
+        sup = float(self.superelevation or 0.0)
+        cos_a = 1.0 / math.sqrt(1.0 + sup * sup) if abs(sup) > 1e-9 else 1.0
+        sin_a = sup * cos_a
         for i in range(len(pts)):
             if i == 0:
-                dx = pts[1][0] - pts[0][0]
-                dy = pts[1][1] - pts[0][1]
+                d = (pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2])
             elif i == len(pts) - 1:
-                dx = pts[-1][0] - pts[-2][0]
-                dy = pts[-1][1] - pts[-2][1]
+                d = (pts[-1][0] - pts[-2][0], pts[-1][1] - pts[-2][1], pts[-1][2] - pts[-2][2])
             else:
-                dx = pts[i + 1][0] - pts[i - 1][0]
-                dy = pts[i + 1][1] - pts[i - 1][1]
-            length = math.hypot(dx, dy)
-            if length <= 1e-12:
-                normals.append((0.0, 1.0, 0.0))
+                d = (pts[i + 1][0] - pts[i - 1][0],
+                     pts[i + 1][1] - pts[i - 1][1],
+                     pts[i + 1][2] - pts[i - 1][2])
+            t_vec = _norm3(d)
+            plan = math.hypot(t_vec[0], t_vec[1])
+            if plan <= 1e-12:
+                n_horiz = (0.0, 1.0, 0.0)
             else:
-                normals.append((-dy / length, dx / length, 0.0))
-        return normals
+                n_horiz = (-t_vec[1] / plan, t_vec[0] / plan, 0.0)
+            n_up0 = _norm3(_cross3(t_vec, n_horiz))
+            if abs(sup) > 1e-9:
+                n_lat = _norm3((
+                    n_horiz[0] * cos_a + n_up0[0] * sin_a,
+                    n_horiz[1] * cos_a + n_up0[1] * sin_a,
+                    n_horiz[2] * cos_a + n_up0[2] * sin_a,
+                ))
+                n_up = _norm3(_cross3(t_vec, n_lat))
+            else:
+                n_lat = n_horiz
+                n_up = n_up0
+            frames.append((t_vec, n_lat, n_up))
+        return frames
 
-    def shifted_points(self, lateral: Optional[float] = None) -> List[
-            Tuple[float, float, float]]:
+    def _vertex_normals(self) -> List[Tuple[float, float, float]]:
+        return [f[1] for f in self._vertex_frames()]
+
+    def station_distances(self) -> List[float]:
+        """Cumulative 3D arc-length stations (mm) along the reference path."""
+        pts = self.path
+        out = [0.0]
+        total = 0.0
+        for a, b in zip(pts[:-1], pts[1:]):
+            total += math.dist(a, b)
+            out.append(total)
+        return out
+
+    def sample_at_station(self, s_mm: float
+                          ) -> Tuple[Tuple[float, float, float],
+                                     Tuple[float, float, float],
+                                     Tuple[float, float, float],
+                                     Tuple[float, float, float]]:
+        """Interpolate ``(point_xyz, T, N_lat, N_up)`` at 3D arc length ``s_mm``."""
+        pts = self.path
+        dists = self.station_distances()
+        frames = self._vertex_frames()
+        if not pts:
+            return ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+        if s_mm <= 0.0 or dists[-1] <= 1e-12:
+            return (pts[0], *frames[0])
+        if s_mm >= dists[-1]:
+            return (pts[-1], *frames[-1])
+        for i in range(len(dists) - 1):
+            if dists[i] <= s_mm <= dists[i + 1]:
+                seg = max(dists[i + 1] - dists[i], 1e-12)
+                u = (s_mm - dists[i]) / seg
+                a, b = pts[i], pts[i + 1]
+                pt = (a[0] + (b[0] - a[0]) * u,
+                      a[1] + (b[1] - a[1]) * u,
+                      a[2] + (b[2] - a[2]) * u)
+                t_vec = _norm3((b[0] - a[0], b[1] - a[1], b[2] - a[2]))
+                plan = math.hypot(t_vec[0], t_vec[1])
+                n_h = (0.0, 1.0, 0.0) if plan <= 1e-12 else (-t_vec[1] / plan, t_vec[0] / plan, 0.0)
+                n_up0 = _norm3(_cross3(t_vec, n_h))
+                sup = float(self.superelevation or 0.0)
+                if abs(sup) > 1e-9:
+                    ca = 1.0 / math.sqrt(1.0 + sup * sup)
+                    sa = sup * ca
+                    n_lat = _norm3((n_h[0] * ca + n_up0[0] * sa,
+                                    n_h[1] * ca + n_up0[1] * sa,
+                                    n_h[2] * ca + n_up0[2] * sa))
+                    n_up = _norm3(_cross3(t_vec, n_lat))
+                else:
+                    n_lat, n_up = n_h, n_up0
+                return (pt, t_vec, n_lat, n_up)
+        return (pts[-1], *frames[-1])
+
+    def point_at_station(self, s_mm: float, lateral: Optional[float] = None,
+                         lift_mm: float = 0.0) -> Tuple[float, float, float]:
+        shift = self.offset if lateral is None else float(lateral)
+        pt, _t, n_lat, n_up = self.sample_at_station(s_mm)
+        return (pt[0] + n_lat[0] * shift + n_up[0] * lift_mm,
+                pt[1] + n_lat[1] * shift + n_up[1] * lift_mm,
+                pt[2] + n_lat[2] * shift + n_up[2] * lift_mm)
+
+    def shifted_points(self, lateral: Optional[float] = None,
+                       lift_mm: float = 0.0) -> List[Tuple[float, float, float]]:
         shift = self.offset if lateral is None else float(lateral)
         pts = self.path
-        normals = self._vertex_normals()
-        return [(p[0] + n[0] * shift, p[1] + n[1] * shift, p[2])
-                for p, n in zip(pts, normals)]
+        frames = self._vertex_frames()
+        return [(p[0] + n_lat[0] * shift + n_up[0] * lift_mm,
+                 p[1] + n_lat[1] * shift + n_up[1] * lift_mm,
+                 p[2] + n_lat[2] * shift + n_up[2] * lift_mm)
+                for p, (_t, n_lat, n_up) in zip(pts, frames)]
 
     def shifted_point(self, point: Tuple[float, float, float],
                       lateral: float) -> Tuple[float, float, float]:
-        ax, ay, _az = self.lateral_axis
-        return (point[0] + ax * lateral, point[1] + ay * lateral, point[2])
+        ax, ay, az = self.lateral_axis
+        return (point[0] + ax * lateral, point[1] + ay * lateral, point[2] + az * lateral)
 
     @property
     def shifted_start(self) -> Tuple[float, float, float]:
@@ -156,12 +281,19 @@ class Lane:
     def shifted_end(self) -> Tuple[float, float, float]:
         return self.shifted_points()[-1]
 
-    def wheel_paths(self, gauge: float):
-        half = max(float(gauge), 0.0) / 2.0
-        return (self.shifted_points(self.offset + half),
-                self.shifted_points(self.offset - half))
+    def wheel_paths(self, gauge: Optional[float] = None, lift_mm: float = 0.0):
+        g = self.wheel_spacing if gauge is None else float(gauge)
+        half = max(g, 0.0) / 2.0
+        return (self.shifted_points(self.offset + half, lift_mm=lift_mm),
+                self.shifted_points(self.offset - half, lift_mm=lift_mm))
 
-    def wheel_lines(self, gauge: float) -> Tuple[
+    def ribbon_edges(self, width: Optional[float] = None, lift_mm: float = 0.0):
+        w = (self.width if self.width > 1e-6 else 3000.0) if width is None else float(width)
+        half = max(w, 0.0) / 2.0
+        return (self.shifted_points(self.offset + half, lift_mm=lift_mm),
+                self.shifted_points(self.offset - half, lift_mm=lift_mm))
+
+    def wheel_lines(self, gauge: Optional[float] = None) -> Tuple[
             Tuple[Tuple[float, float, float], Tuple[float, float, float]],
             Tuple[Tuple[float, float, float], Tuple[float, float, float]]]:
         left, right = self.wheel_paths(gauge)
@@ -177,6 +309,11 @@ class Lane:
             "width": float(self.width),
             "points": [[float(v) for v in p] for p in self.points],
             "element_tags": [int(t) for t in self.element_tags],
+            "wheel_spacing": float(self.wheel_spacing),
+            "direction_mode": str(self.direction_mode),
+            "distribution_mode": str(self.distribution_mode),
+            "distribution_elements": [int(t) for t in self.distribution_elements],
+            "superelevation": float(self.superelevation),
         }
 
     @staticmethod
@@ -186,15 +323,26 @@ class Lane:
         points = [tuple(float(v) for v in p) for p in d.get("points", [])]
         if len(points) >= 2:
             start, end = points[0], points[-1]
+        d_mode = str(d.get("direction_mode", "both"))
+        if d_mode not in LANE_DIRECTIONS:
+            d_mode = "both"
+        dist_mode = str(d.get("distribution_mode", "auto"))
+        if dist_mode not in LANE_DISTRIBUTION_MODES:
+            dist_mode = "auto"
         return Lane(
             int(d["tag"]),
             str(d.get("name", "Lane")),
             (float(start[0]), float(start[1]), float(start[2])),
             (float(end[0]), float(end[1]), float(end[2])),
             _f(d.get("offset")),
-            _f(d.get("width")),
+            _f(d.get("width", 3000.0)),
             points,
             [int(t) for t in d.get("element_tags", [])],
+            _f(d.get("wheel_spacing", 1800.0), 1800.0),
+            d_mode,
+            dist_mode,
+            [int(t) for t in d.get("distribution_elements", [])],
+            _f(d.get("superelevation", 0.0)),
         )
 
 
@@ -212,13 +360,20 @@ CATEGORY_OPENSEES_KINDS: Dict[str, Tuple[str, ...]] = {
 
 @dataclass
 class Vehicle:
-    """Saved moving-load vehicle definition."""
+    """Saved moving-load vehicle definition (CSA S6 CL-625, BCL-625, CL-800, or Custom)."""
 
     tag: int
     name: str = "CL-625"
     model: str = "CL-625"
     axles: List[Tuple[float, float]] = field(default_factory=list)
     bcl_subdivision: float = 1.0
+    wheel_gauge: float = 1800.0       # mm, transverse centre-to-centre wheel spacing
+    clearance_width: float = 3000.0   # mm, CSA S6-19 Fig. 3.2 clearance envelope
+    lane_udl: float = 9.0             # kN/m, accompanying uniform lane load
+    lane_truck_factor: float = 0.80   # fraction of truck axles in lane load (0.80 CL-W)
+    variable_axle: Optional[int] = None   # 0-based axle index with variable spacing
+    variable_min: float = 6.6         # m
+    variable_max: float = 18.0        # m
 
     def to_dict(self) -> dict:
         return {
@@ -227,22 +382,70 @@ class Vehicle:
             "model": self.model,
             "axles": [[float(a), float(s)] for a, s in self.axles],
             "bcl_subdivision": float(self.bcl_subdivision),
+            "wheel_gauge": float(self.wheel_gauge),
+            "clearance_width": float(self.clearance_width),
+            "lane_udl": float(self.lane_udl),
+            "lane_truck_factor": float(self.lane_truck_factor),
+            "variable_axle": None if self.variable_axle is None else int(self.variable_axle),
+            "variable_min": float(self.variable_min),
+            "variable_max": float(self.variable_max),
         }
 
     @staticmethod
     def from_dict(d: dict) -> "Vehicle":
+        model = str(d.get("model", "CL-625"))
+        va = d.get("variable_axle")
+        if va is None and model == "BCL-625":
+            va = 2
         return Vehicle(
             int(d["tag"]),
             str(d.get("name", "Vehicle")),
-            str(d.get("model", "CL-625")),
+            model,
             [(float(a), float(s)) for a, s in d.get("axles", [])],
-            _f(d.get("bcl_subdivision", 1.0)),
+            _f(d.get("bcl_subdivision", 1.0), 1.0),
+            _f(d.get("wheel_gauge", 1800.0), 1800.0),
+            _f(d.get("clearance_width", 3000.0), 3000.0),
+            _f(d.get("lane_udl", 9.0), 9.0),
+            _f(d.get("lane_truck_factor", 0.80), 0.80),
+            None if va is None else int(va),
+            _f(d.get("variable_min", 6.6), 6.6),
+            _f(d.get("variable_max", 18.0), 18.0),
+        )
+
+
+@dataclass
+class LiveLoadSubCase:
+    """One sub-load case combining a vehicle class with one or more traffic lanes."""
+
+    vehicle_tag: int = 1
+    lane_tags: List[int] = field(default_factory=list)
+    scale_factor: float = 1.0
+    min_loaded: int = 1
+    max_loaded: int = 1
+
+    def to_dict(self) -> dict:
+        return {
+            "vehicle_tag": int(self.vehicle_tag),
+            "lane_tags": [int(t) for t in self.lane_tags],
+            "scale_factor": float(self.scale_factor),
+            "min_loaded": int(self.min_loaded),
+            "max_loaded": int(self.max_loaded),
+        }
+
+    @staticmethod
+    def from_dict(d: dict) -> "LiveLoadSubCase":
+        return LiveLoadSubCase(
+            int(d.get("vehicle_tag", 1) or 1),
+            [int(t) for t in d.get("lane_tags", [])],
+            _f(d.get("scale_factor", 1.0), 1.0),
+            max(0, int(d.get("min_loaded", 1) or 0)),
+            max(1, int(d.get("max_loaded", 1) or 1)),
         )
 
 
 @dataclass
 class LiveLoadCase:
-    """Named vehicle + lane moving-load definition."""
+    """Named moving-load case combining vehicles, traffic lanes, DLA, and MPF."""
 
     name: str
     vehicle_tag: int = 0
@@ -250,6 +453,27 @@ class LiveLoadCase:
     lane_udl: float = 9.0
     dla_override: Optional[float] = None
     dla_multiplier: float = 1.0
+    subcases: List[LiveLoadSubCase] = field(default_factory=list)
+    mpf_table: List[float] = field(default_factory=lambda: list(CSA_S6_19_MPF))
+    load_mode: str = "envelope"          # truck | lane | envelope
+    scale_factor: float = 1.0
+    solver_mode: str = "auto"            # auto | 3d_opensees | 1d_beam
+    sweep_increment: float = 0.25        # m
+    wood_dla_reduction: bool = False     # CSA S6-19 Cl. 3.8.4.5.4 (0.70x)
+
+    def effective_subcases(self) -> List[LiveLoadSubCase]:
+        if self.subcases:
+            return list(self.subcases)
+        if self.vehicle_tag > 0 and self.lane_tag > 0:
+            return [LiveLoadSubCase(self.vehicle_tag, [self.lane_tag], self.scale_factor, 1, 1)]
+        return []
+
+    def mpf_for(self, n_lanes: int) -> float:
+        if n_lanes <= 0:
+            return 0.0
+        table = self.mpf_table or list(CSA_S6_19_MPF)
+        idx = min(n_lanes - 1, len(table) - 1)
+        return float(table[idx])
 
     def to_dict(self) -> dict:
         return {
@@ -260,18 +484,34 @@ class LiveLoadCase:
             "dla_override": (None if self.dla_override is None
                              else float(self.dla_override)),
             "dla_multiplier": float(self.dla_multiplier),
+            "subcases": [sc.to_dict() for sc in self.subcases],
+            "mpf_table": [float(v) for v in self.mpf_table],
+            "load_mode": str(self.load_mode),
+            "scale_factor": float(self.scale_factor),
+            "solver_mode": str(self.solver_mode),
+            "sweep_increment": float(self.sweep_increment),
+            "wood_dla_reduction": bool(self.wood_dla_reduction),
         }
 
     @staticmethod
     def from_dict(d: dict) -> "LiveLoadCase":
         override = d.get("dla_override")
+        mpf = d.get("mpf_table")
+        subcases = [LiveLoadSubCase.from_dict(sc) for sc in d.get("subcases", [])]
         return LiveLoadCase(
             str(d.get("name", "LL")),
             int(d.get("vehicle_tag", 0) or 0),
             int(d.get("lane_tag", 0) or 0),
-            _f(d.get("lane_udl", 9.0)),
+            _f(d.get("lane_udl", 9.0), 9.0),
             None if override is None else _f(override),
-            _f(d.get("dla_multiplier", 1.0)),
+            _f(d.get("dla_multiplier", 1.0), 1.0),
+            subcases,
+            [_f(v, 1.0) for v in mpf] if mpf else list(CSA_S6_19_MPF),
+            str(d.get("load_mode", "envelope")),
+            _f(d.get("scale_factor", 1.0), 1.0),
+            str(d.get("solver_mode", "auto")),
+            _f(d.get("sweep_increment", 0.25), 0.25),
+            bool(d.get("wood_dla_reduction", False)),
         )
 
 
@@ -279,10 +519,16 @@ def default_vehicles() -> Dict[int, Vehicle]:
     return {
         1: Vehicle(1, "CL-625", "CL-625", [
             (50.0, 3.6), (125.0, 1.2), (125.0, 6.6),
-            (175.0, 6.6), (150.0, 0.0)]),
+            (175.0, 6.6), (150.0, 0.0)],
+            1.0, 1800.0, 3000.0, 9.0, 0.80, None, 6.6, 6.6),
         2: Vehicle(2, "BCL-625", "BCL-625", [
             (50.0, 3.6), (140.0, 1.2), (140.0, 6.6),
-            (175.0, 6.6), (120.0, 0.0)], 1.0),
+            (175.0, 6.6), (120.0, 0.0)],
+            1.0, 1800.0, 3000.0, 9.0, 0.80, 2, 6.6, 18.0),
+        3: Vehicle(3, "CL-800", "CL-800", [
+            (64.0, 3.6), (160.0, 1.2), (160.0, 6.6),
+            (224.0, 6.6), (192.0, 0.0)],
+            1.0, 1800.0, 3000.0, 9.0, 0.80, None, 6.6, 6.6),
     }
 
 

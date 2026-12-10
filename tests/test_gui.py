@@ -2190,6 +2190,59 @@ check("HelpDialog search filters topics cleanly",
       and hd._items_by_id["nodes"].isHidden())
 hd.close()
 
+# ---- Moving Load Manager (3-step workflow) & Element Renumbering UI ----
+from app.moving_load_dialog import MovingLoadDialog  # noqa: E402
+from app.model import Lane as _Lane  # noqa: E402
+check("Node/Element tab has Renumber action", hasattr(win, "a_renumber"))
+
+# Build a small 2-girder bridge project for RenumberDialog & MovingLoadDialog 3D verification
+p_ml = default_project()
+p_ml.nodes.clear(); p_ml.elements.clear(); p_ml.lanes.clear()
+p_ml.nodal_loads.clear(); p_ml.elem_loads.clear()
+p_ml.nodes[1] = Node(1, 0, 0, 0, [True, True, True, False, False, False])
+p_ml.nodes[2] = Node(2, 5000, 0, 200)
+p_ml.nodes[3] = Node(3, 10000, 0, 0, [False, True, True, False, False, False])
+p_ml.nodes[4] = Node(4, 0, 3000, 0, [True, True, True, False, False, False])
+p_ml.nodes[5] = Node(5, 5000, 3000, 200)
+p_ml.nodes[6] = Node(6, 10000, 3000, 0, [False, True, True, False, False, False])
+p_ml.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_ml.elements[2] = Element(2, "beam", [2, 3], 1, 1)
+p_ml.elements[3] = Element(3, "beam", [4, 5], 1, 1)
+p_ml.elements[4] = Element(4, "beam", [5, 6], 1, 1)
+p_ml.elements[5] = Element(5, "beam", [2, 5], 1, 1)
+
+rdlg = dialogs.RenumberDialog(p_ml, selected_elements=[1, 2, 3, 4], parent=win)
+check("RenumberDialog builds preview rows", rdlg.preview_table.rowCount() >= 2)
+check("Context-aware help resolves RenumberDialog -> modify",
+      resolve_help_topic(rdlg, win)[0] == "modify")
+rdlg.close()
+ml_vp = Viewport()
+ml_vp.set_project(p_ml)
+mld = MovingLoadDialog(p_ml, selected_elements=[1, 2, 5], viewport=ml_vp, initial_step=0, parent=win)
+check("MovingLoadDialog has 3 guided steps", mld.tabs.count() == 3)
+check("MovingLoadDialog Step 1 lists CL-625, BCL-625, CL-800 presets",
+      len(mld.vehicles) >= 3 and any(v.model == "CL-800" for v in mld.vehicles.values()))
+check("Context-aware help resolves MovingLoadDialog -> live_load",
+      resolve_help_topic(mld, win)[0] == "live_load")
+mld.tabs.setCurrentIndex(1)
+mld._lane_pick_elements()
+check("MovingLoadDialog Step 2 auto-sorts branched girder elements",
+      mld._lane_elements == [1, 2])
+mld.lane_offset.setValue(1.5)
+mld._lane_apply()
+check("MovingLoadDialog Step 2 live 3D viewport preview updates",
+      ml_vp.lane_preview is not None and abs(ml_vp.lane_preview.offset - 1500.0) < 1e-6)
+mld.tabs.setCurrentIndex(2)
+mld._sc_add()
+mld._run_analysis()
+check("MovingLoadDialog Step 3 runs 3D OpenSees analysis & populates table",
+      mld.results_3d is not None and mld.res_table.rowCount() >= 4)
+ml_vp.set_live_load_3d(mld.results_3d, ("My",), "both")
+check("Viewport stores 3D multi-element envelope", ml_vp.live_load_3d is not None)
+mld.close()
+check("MovingLoadDialog clears viewport preview on close", ml_vp.lane_preview is None)
+ml_vp.deleteLater()
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

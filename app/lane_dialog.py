@@ -491,7 +491,7 @@ class LaneDialog(BaseDialog):
             return None
         tag = self.current_tag if self.current_tag in self.lanes else self.project.next_lane()
         return Lane(tag, self.name.text().strip() or f"Lane {tag}",
-                    start, end, offset, 0.0, points, elements)
+                    start, end, offset, 3000.0, points, elements)
 
     def _apply(self) -> None:
         lane = self._collect()

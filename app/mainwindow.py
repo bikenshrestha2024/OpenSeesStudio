@@ -434,6 +434,9 @@ class MainWindow(QMainWindow):
         self.a_mirror = self._act("Mirror", "mirror", self.mirror, "M",
                                   "Mirror selected nodes and elements about a "
                                   "coordinate plane")
+        self.a_renumber = self._act(
+            "Renumber", "elements", self.renumber_entities, "",
+            "Sequentially renumber elements or nodes along a path or coordinate axis")
         self.a_support = self._act("Supports", "support", self.assign_supports, "S")
         self.a_spring = self._act(
             "Point Spring", "spring", self.add_point_springs, "",
@@ -657,7 +660,7 @@ class MainWindow(QMainWindow):
                              self.a_wiz_frame2d, self.a_wiz_frame3d,
                              self.a_wiz_truss2d, self.a_wiz_truss3d, self.a_wiz_bridge,
                              self.a_wiz_solid,
-                             self.a_copy, self.a_subdivide, self.a_intersect,
+                             self.a_copy, self.a_subdivide, self.a_intersect, self.a_renumber,
                              self.a_mirror, self.a_support, self.a_material,
                              self.a_spring, self.a_rigid_link, self.a_equal_dof,
                              self.a_diaphragm, self.a_bearing, self.a_isolator,
@@ -954,6 +957,7 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_copy)
         group.add_large(self.a_mirror)
         group.add_large(self.a_intersect)
+        group.add_large(self.a_renumber)
         group.add_large(self.a_delete)
         group = page.add_group("Model data")
         group.add_large(self.a_tables_nodes)
@@ -1566,7 +1570,10 @@ class MainWindow(QMainWindow):
             return
         scenario = self.results_panel.diagram_scenario() or self.scenario_combo.currentText()
         modes = getattr(self, "live_load_modes", {})
-        if scenario in modes and getattr(self, "live_load_results", None) is not None:
+        if scenario in modes and (
+            getattr(self, "live_load_3d_results", None) is not None
+            or getattr(self, "live_load_results", None) is not None
+        ):
             self._apply_live_load_envelope(scenario)
             return
         res = self._ensure_static_results(scenario)
@@ -1601,14 +1608,44 @@ class MainWindow(QMainWindow):
 
     def _apply_live_load_envelope(self, scenario: str) -> None:
         modes = getattr(self, "live_load_modes", {})
+        if scenario not in modes:
+            return
+        case_key, mode = modes[scenario]
+        res3d = getattr(self, "live_load_3d_results", None)
+        if case_key == "3d" and res3d is not None:
+            comps = [c for c in self.results_panel.components()
+                     if c in ("Fx", "Vy", "Vz", "Mx", "My", "Mz")]
+            if not comps:
+                comps = ["My"]
+            self._clear_design_ratio_overlay()
+            self.viewport.set_live_load_3d(
+                res3d, comps, mode,
+                self.results_panel.diagram_scale_value(),
+                self.results_panel.diagram_has_fill())
+            self.viewport.show_loads = False
+            self.a_loads_visible.blockSignals(True)
+            self.a_loads_visible.setChecked(False)
+            self.a_loads_visible.blockSignals(False)
+            self.viewport.show_deformed = False
+            self.a_deformed.blockSignals(True)
+            self.a_deformed.setChecked(False)
+            self.a_deformed.blockSignals(False)
+            self.a_beam_diagram.blockSignals(True)
+            self.a_beam_diagram.setChecked(True)
+            self.a_beam_diagram.blockSignals(False)
+            self.ribbon.set_current("Results")
+            self._show_tabbed_dock(
+                self.results_dock, (self.groups_dock, self.props_dock))
+            self._status(f"3D Live-load envelope: {scenario} · {', '.join(comps)}")
+            return
+
         result = getattr(self, "live_load_results", None)
         geometry = getattr(self, "live_load_geometry", None)
-        if result is None or scenario not in modes:
+        if result is None:
             return
         if geometry is None or len(geometry.get("points", [])) < 2:
             self._status("No beam-chain geometry available for the live-load envelope.")
             return
-        case_key, mode = modes[scenario]
         case = result.cases.get(case_key)
         if case is None:
             return
@@ -2529,7 +2566,8 @@ class MainWindow(QMainWindow):
                 self._select_elements_using(key, tag)
             elif key == "case":
                 if (tag in getattr(self, "live_load_modes", {})
-                        and getattr(self, "live_load_results", None) is not None):
+                        and (getattr(self, "live_load_3d_results", None) is not None
+                             or getattr(self, "live_load_results", None) is not None)):
                     self.results_panel.set_current_scenario(str(tag))
                     self._apply_beam_diagram()
                 else:
@@ -4794,95 +4832,136 @@ class MainWindow(QMainWindow):
         dlg = ElementDesignReportDialog(res, self.steel_design_results.config, self)
         dlg.exec()
 
-    def vehicle_definitions(self) -> None:
-        from .vehicle_dialog import VehicleDialog
-
-        dlg = VehicleDialog(self.project, self)
+    def renumber_entities(self) -> None:
+        if self.model_locked:
+            self._status("Model is locked - press Ctrl+L to unlock before editing.")
+            return
+        dlg = dialogs.RenumberDialog(
+            self.project,
+            selected_elements=sorted(self.viewport.sel_elements),
+            selected_nodes=sorted(self.viewport.sel_nodes),
+            parent=self,
+        )
         if not dlg.exec():
             return
-        self.project.vehicles = dict(dlg.vehicles)
-        self._commit("Edited moving vehicles")
-        self._log(f"Moving vehicles: {len(self.project.vehicles)} defined.")
-        self._status("Vehicle definitions updated")
+        mapping = dlg.apply_renumber()
+        if not mapping:
+            return
+        if dlg.entity_kind == "elements":
+            self.viewport.sel_elements = {
+                mapping.get(t, t) for t in self.viewport.sel_elements
+            }
+        else:
+            self.viewport.sel_nodes = {
+                mapping.get(t, t) for t in self.viewport.sel_nodes
+            }
+        self._commit(f"Renumbered {len(mapping)} {dlg.entity_kind}")
+        self._log(f"Renumbered {len(mapping)} {dlg.entity_kind}.")
+        self._status(f"Renumbered {len(mapping)} {dlg.entity_kind}")
 
-    def lane_definitions(self) -> None:
-        from .lane_dialog import LaneDialog
+    def moving_load_manager(self, initial_step: int = 0) -> None:
+        from .moving_load_dialog import MovingLoadDialog
 
         node_tags = set(self.viewport.sel_nodes)
         for tag in self.viewport.sel_elements:
             e = self.project.elements.get(tag)
             if e is not None:
                 node_tags.update(e.nodes)
-        selected = sorted(
+        sel_nodes = sorted(
             (tag for tag in node_tags if tag in self.project.nodes),
             key=lambda tag: self.project.nodes[tag].xyz)
-        dlg = LaneDialog(self.project, selected,
-                         sorted(self.viewport.sel_elements), self)
-        if not dlg.exec():
+        sel_elems = [t for t in sorted(self.viewport.sel_elements)
+                     if t in self.project.elements]
+        dlg = MovingLoadDialog(
+            self.project, sel_nodes, sel_elems,
+            viewport=self.viewport, initial_step=initial_step, parent=self,
+        )
+        accepted = bool(dlg.exec())
+        if not accepted and not dlg.renumbered_model and not dlg.exported_static_cases:
             return
-        self.project.lanes = {
-            tag: lane for tag, lane in dlg.lanes.items() if lane.length > 1e-6}
-        self._commit("Edited traffic lanes")
+
+        if dlg.results_3d is not None:
+            res3d = dlg.results_3d
+            self.live_load_3d_results = res3d
+            self.live_load_results = None
+            self.live_load_geometry = None
+            for name in ("LL Max", "LL Min", "LL All"):
+                if name not in self.project.cases:
+                    self.project.cases[name] = LoadCase(name, "Live")
+            max_sr = res3d.max_static_results()
+            min_sr = res3d.min_static_results()
+            self.static_cache["LL Max"] = max_sr
+            self.static_cache["LL Min"] = min_sr
+            self.static_cache["LL All"] = max_sr
+            self.static_results = max_sr
+            self.live_load_modes = {
+                "LL Max": ("3d", "max"),
+                "LL Min": ("3d", "min"),
+                "LL All": ("3d", "both"),
+            }
+            self._commit("3D Moving load analysis")
+            self._refresh_results_panel()
+            self.results_scenario = "LL All"
+            self.scenario_combo.setCurrentText("LL All")
+            if hasattr(self, "results_panel"):
+                self.results_panel.set_current_scenario("LL All")
+                self.results_panel.component_boxes["My"].setChecked(True)
+                self.results_panel.component_boxes["Vz"].setChecked(False)
+                self.results_panel.component_boxes["Mz"].setChecked(False)
+            self._show_tabbed_dock(
+                self.results_dock, (self.groups_dock, self.props_dock))
+            self._apply_beam_diagram()
+            self._log(res3d.summary())
+            self._status("3D moving-load envelopes applied to the model")
+            return
+
+        if dlg.results_1d is not None:
+            result = dlg.results_1d
+            self.live_load_3d_results = None
+            for name in ("LL Max", "LL Min", "LL All"):
+                if name not in self.project.cases:
+                    self.project.cases[name] = LoadCase(name, "Live")
+            self.project.settings["live_load"] = result.config.__dict__
+            self.live_load_results = result
+            self.live_load_geometry = dlg.chain_geometry
+            self.live_load_modes = {
+                "LL Max": ("truck", "max"),
+                "LL Min": ("truck", "min"),
+                "LL All": ("envelope", "both"),
+            }
+            self._commit("Live load analysis")
+            self._refresh_results_panel()
+            self.results_scenario = "LL All"
+            self.scenario_combo.setCurrentText("LL All")
+            if hasattr(self, "results_panel"):
+                self.results_panel.set_current_scenario("LL All")
+                self.results_panel.component_boxes["My"].setChecked(True)
+                self.results_panel.component_boxes["Vz"].setChecked(True)
+                self.results_panel.component_boxes["Mz"].setChecked(False)
+            self._show_tabbed_dock(
+                self.results_dock, (self.groups_dock, self.props_dock))
+            self._apply_beam_diagram()
+            self._log(result.summary())
+            self._status("Live-load envelopes applied to the model")
+            return
+
+        self._commit("Updated moving load definitions")
         self.viewport.update()
-        self._log(f"Traffic lanes: {len(self.project.lanes)} defined.")
-        self._status("Traffic lane definitions updated")
+        self._log(
+            f"Moving load data: {len(self.project.vehicles)} vehicle(s), "
+            f"{len(self.project.lanes)} lane(s), "
+            f"{len(self.project.live_load_cases)} case(s)."
+        )
+        self._status("Moving load definitions updated")
+
+    def vehicle_definitions(self) -> None:
+        self.moving_load_manager(0)
+
+    def lane_definitions(self) -> None:
+        self.moving_load_manager(1)
 
     def live_load(self) -> None:
-        from .live_load_case_dialog import LiveLoadCaseDialog
-
-        selected = [t for t in self.viewport.sel_elements
-                    if t in self.project.elements]
-        dlg = LiveLoadCaseDialog(self.project, selected, self)
-        if not dlg.exec():
-            return
-        if dlg.results is None:
-            return
-        result = dlg.results
-        for name in ("LL Max", "LL Min", "LL All"):
-            if name not in self.project.cases:
-                self.project.cases[name] = LoadCase(name, "Live")
-        vehicle_tag = dlg.vehicle_combo.currentData()
-        lane_tag = dlg.lane_combo.currentData()
-        case_name = dlg.case_name.text().strip() or "LL"
-        self.project.live_load_cases[case_name] = LiveLoadCase(
-            case_name,
-            int(vehicle_tag) if vehicle_tag is not None else 0,
-            int(lane_tag) if lane_tag is not None else 0,
-            dlg.lane_udl.value(),
-            (dlg.dla_override.value() / 100.0
-             if dlg.dla_mode.currentData() == "manual" else None),
-            dlg.dla_multiplier.value() / 100.0)
-        self.project.settings["live_load"] = result.config.__dict__
-        self.live_load_results = result
-        self.live_load_geometry = dlg.chain_geometry
-        self.live_load_modes = {
-            "LL Max": ("truck", "max"),
-            "LL Min": ("truck", "min"),
-            "LL All": ("envelope", "both"),
-        }
-        self._commit("Live load analysis")
-        self._refresh_results_panel()
-        self.results_scenario = "LL All"
-        self.scenario_combo.setCurrentText("LL All")
-        if hasattr(self, "results_panel"):
-            self.results_panel.set_current_scenario("LL All")
-            self.results_panel.component_boxes["My"].setChecked(True)
-            self.results_panel.component_boxes["Vz"].setChecked(True)
-            self.results_panel.component_boxes["Mz"].setChecked(False)
-        self._show_tabbed_dock(
-            self.results_dock, (self.groups_dock, self.props_dock))
-        self._apply_beam_diagram()
-        env = result.cases["envelope"].moment
-        truck = result.cases["truck"].moment
-        self._log(
-            f"Live load: {result.load_case}, spans "
-            f"{', '.join(f'{s.length:g}' for s in result.spans)} m, "
-            f"{len(result.axles)} axles, {result.increment_used:g} m sweep; "
-            f"LL Max {max(p.max for p in truck):.3f} kN m, "
-            f"LL Min {min(p.min for p in truck):.3f} kN m, "
-            f"LL All {max(p.max for p in env):.3f} / "
-            f"{min(p.min for p in env):.3f} kN m.")
-        self._status("Live-load envelopes applied to the model")
+        self.moving_load_manager(2)
 
     def sections(self, add_new: bool = False) -> None:
         dlg = dialogs.SectionDialog(self.project, self)

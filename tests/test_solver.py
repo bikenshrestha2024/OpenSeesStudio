@@ -1495,6 +1495,167 @@ check("Glulam Wind combo KD = 1.15", res_gl.elements[1].KD_gov, 1.15, 1e-6)
 check("Glulam Column compression + bending evaluated",
       1 if res_gl.elements[1].governing.axial_dc > 0.1 and res_gl.elements[1].governing.bending_dc > 0.1 else 0, 1, 0)
 
+print("== CSA S6-19 moving load overhaul, renumbering, 3D transverse & vertical curves ==")
+from app.live_load import (  # noqa: E402
+    CL800_AXLES, analyze_3d_moving_load, export_governing_static_case,
+    preset_axles, wheel_load_transfer, _front_three_active,
+)
+from app.model import LiveLoadCase, LiveLoadSubCase  # noqa: E402
+from app.renumber import (  # noqa: E402
+    renumber_elements, renumber_nodes, sort_element_path, sort_elements_by_axes,
+)
+
+# 1. CL-800 preset & 1.28x scaling vs CL-625
+cl800 = preset_axles("CL-800")
+check("CL-800 total weight = 800 kN", sum(a.load for a in cl800), 800.0, 1e-6)
+r625 = live_analyze([LLSpan(20.0)], [], LiveLoadConfig(
+    elems_per_span=10, truck_increment=0.5, load_case="truck",
+    dla_override=0.25, truck_model="CL-625"))
+r800 = live_analyze([LLSpan(20.0)], [], LiveLoadConfig(
+    elems_per_span=10, truck_increment=0.5, load_case="truck",
+    dla_override=0.25, truck_model="CL-800"))
+check("CL-800 peak moment == 1.28 * CL-625",
+      max(p.max for p in r800.moment),
+      max(p.max for p in r625.moment) * 1.28, 1e-4)
+
+# 2. CSA S6-19 Cl. 3.8.4.1(a): unfavorable axle neglect on 2-span bridge
+# Two 100 kN axles spaced 10 m apart on two 10 m spans -> when axle 1 is at x=5m
+# (max +M in span 1), axle 2 is at x=15m (negative influence on span 1 midspan).
+# With Cl. 3.8.4.1(a) neglect, peak +M equals single 100 kN axle!
+r_1ax = live_analyze([LLSpan(10.0), LLSpan(10.0)], [LLAxle(100.0, 0.0)],
+                     LiveLoadConfig(elems_per_span=10, truck_increment=0.25,
+                                    load_case="truck", dla_override=0.0,
+                                    truck_model="Custom"))
+r_2ax = live_analyze([LLSpan(10.0), LLSpan(10.0)],
+                     [LLAxle(100.0, 10.0), LLAxle(100.0, 0.0)],
+                     LiveLoadConfig(elems_per_span=10, truck_increment=0.25,
+                                    load_case="truck", dla_override=0.0,
+                                    truck_model="Custom"))
+check("CSA S6-19 Cl. 3.8.4.1(a) neglects unfavorable axle",
+      max(p.max for p in r_2ax.moment),
+      max(p.max for p in r_1ax.moment), 1e-4)
+
+# 3. CSA S6-19 Cl. 3.8.4.5.3(c): reverse-direction front-three axle check
+import numpy as _np  # noqa: E402
+mask_rev_123 = _np.array([[False], [False], [True], [True], [True]])   # orig axles 1,2,3 when reversed
+mask_rev_345 = _np.array([[True], [True], [True], [False], [False]])   # orig axles 3,4,5 when reversed
+check("Reverse direction front-three detects orig axles 1,2,3",
+      1 if bool(_front_three_active(mask_rev_123, 5, True)[0]) else 0, 1, 0)
+check("Reverse direction ignores orig axles 3,4,5 as front-three",
+      1 if not bool(_front_three_active(mask_rev_345, 5, True)[0]) else 0, 1, 0)
+
+# 4. Wood DLA 0.70x reduction (Cl. 3.8.4.5.4)
+r_steel_dla = live_analyze([LLSpan(8.0)], [LLAxle(100.0, 0.0)],
+                           LiveLoadConfig(elems_per_span=8, truck_increment=0.2,
+                                          load_case="truck", dla_override=None,
+                                          truck_model="Custom", wood_dla_reduction=False))
+r_wood_dla = live_analyze([LLSpan(8.0)], [LLAxle(100.0, 0.0)],
+                          LiveLoadConfig(elems_per_span=8, truck_increment=0.2,
+                                         load_case="truck", dla_override=None,
+                                         truck_model="Custom", wood_dla_reduction=True))
+check("Wood DLA 0.70x reduction (1 + 0.70*0.40 = 1.28 vs 1.40)",
+      max(p.max for p in r_wood_dla.moment),
+      max(p.max for p in r_steel_dla.moment) * (1.28 / 1.40), 1e-5)
+
+# 5. Element & Node renumbering + branched grillage collinear path sorting
+p_rn = default_project()
+p_rn.nodes.clear(); p_rn.elements.clear(); p_rn.lanes.clear()
+p_rn.elem_loads.clear(); p_rn.nodal_loads.clear()
+# 3-segment girder along X with out-of-order tags + transverse cross-beam branch
+p_rn.nodes[10] = Node(10, 0.0, 0.0, 0.0, [True] * 6)
+p_rn.nodes[30] = Node(30, 5000.0, 0.0, 0.0)
+p_rn.nodes[20] = Node(20, 10000.0, 0.0, 0.0)
+p_rn.nodes[40] = Node(40, 15000.0, 0.0, 0.0, [False, True, True, False, False, False])
+p_rn.nodes[50] = Node(50, 5000.0, 3000.0, 0.0)
+p_rn.elements[99] = Element(99, "beam", [20, 40], 1, 1)
+p_rn.elements[55] = Element(55, "beam", [10, 30], 1, 1)
+p_rn.elements[77] = Element(77, "beam", [30, 20], 1, 1)
+p_rn.elements[88] = Element(88, "beam", [30, 50], 1, 1)  # transverse diaphragm
+p_rn.elem_loads.append(ElementLoad(1, 77, "DL", "uniform", "Global Z", -0.01))
+p_rn.lanes[1] = Lane(1, "L1", (0, 0, 0), (15000, 0, 0), element_tags=[55, 77, 99])
+path_info = sort_element_path(p_rn, [99, 55, 77, 88], axis="+X")
+check("Branched grillage collinear path sorts girder only",
+      1 if path_info and path_info["element_tags"] == [55, 77, 99] else 0, 1, 0)
+emap = renumber_elements(p_rn, [55, 77, 99], start_tag=1, step=1)
+check("Renumber elements sequential tags",
+      1 if (emap.get(55) == 1 and emap.get(77) == 2 and emap.get(99) == 3) else 0, 1, 0)
+check("Renumber remaps element load tag", p_rn.elem_loads[0].elem, 2, 0)
+check("Renumber remaps lane element_tags",
+      1 if p_rn.lanes[1].element_tags == [1, 2, 3] else 0, 1, 0)
+nmap = renumber_nodes(p_rn, [10, 30, 20, 40], start_tag=1, step=1)
+check("Renumber nodes remaps element connectivity",
+      1 if p_rn.elements[1].nodes == [1, 2] and p_rn.elements[2].nodes == [2, 3] else 0, 1, 0)
+
+# 6. 3D OpenSees Moving-Load Engine: vertical-curve 3-girder grillage + MPF + export
+p_vc = default_project()
+p_vc.nodes.clear(); p_vc.elements.clear(); p_vc.lanes.clear()
+p_vc.nodal_loads.clear(); p_vc.elem_loads.clear()
+xs_vc = [0.0, 2500.0, 5000.0, 7500.0, 10000.0, 12500.0, 15000.0, 17500.0, 20000.0]
+ys_vc = [0.0, 3000.0, 6000.0]
+g_grid = {}
+nid = 1
+for j, y in enumerate(ys_vc):
+    for i, x in enumerate(xs_vc):
+        u = (x - 10000.0) / 10000.0
+        z = 1200.0 * (1.0 - u * u)   # 1.2 m parabolic crest vertical curve
+        sup = [i == 0, i in (0, 4, 8), i in (0, 4, 8), False, False, False]
+        p_vc.nodes[nid] = Node(nid, x, y, z, support=sup)
+        g_grid[(i, j)] = nid; nid += 1
+eid = 1
+g_lines = {0: [], 1: [], 2: []}
+for j in range(3):
+    for i in range(len(xs_vc) - 1):
+        p_vc.elements[eid] = Element(eid, "beam", [g_grid[(i, j)], g_grid[(i + 1, j)]], 1, 1)
+        g_lines[j].append(eid); eid += 1
+for i in (0, 2, 4, 6, 8):
+    for j in range(2):
+        p_vc.elements[eid] = Element(eid, "beam", [g_grid[(i, j)], g_grid[(i, j + 1)]], 1, 1)
+        eid += 1
+pts_vc = [p_vc.node_xyz(g_grid[(i, 1)]) for i in range(len(xs_vc))]
+p_vc.lanes[1] = Lane(1, "L1", pts_vc[0], pts_vc[-1], offset=1500.0, width=3000.0,
+                     wheel_spacing=1800.0, points=pts_vc, element_tags=g_lines[1])
+p_vc.lanes[2] = Lane(2, "L2", pts_vc[0], pts_vc[-1], offset=-1500.0, width=3000.0,
+                     wheel_spacing=1800.0, points=pts_vc, element_tags=g_lines[1])
+case_1l = LiveLoadCase("LL_1L", 1, 1, load_mode="truck",
+                       subcases=[LiveLoadSubCase(1, [1], 1.0, 1, 1)], sweep_increment=0.5)
+case_2l = LiveLoadCase("LL_2L", 1, 1, load_mode="truck",
+                       subcases=[LiveLoadSubCase(1, [1, 2], 1.0, 1, 2)], sweep_increment=0.5)
+res_1l = analyze_3d_moving_load(p_vc, case_1l)
+res_2l = analyze_3d_moving_load(p_vc, case_2l)
+mid_g = g_lines[1][1]  # interior girder span 1
+max_my_1l = max(res_1l.element_max[mid_g]["My"])
+max_my_2l = max(res_2l.element_max[mid_g]["My"])
+check("3D vertical-curve grillage lever-rule transfer used",
+      1 if "lever" in res_2l.lane_summaries[1]["modes"] else 0, 1, 0)
+check("3D multi-lane (2L MPF=0.90) > 1-lane on interior girder",
+      1 if max_my_2l > max_my_1l * 1.4 else 0, 1, 0)
+exp_cname = export_governing_static_case(p_vc, res_2l, elem_tag=mid_g, component="My", extreme="max")
+exp_sres = opsgen.run_static(p_vc, exp_cname)
+check("Exported governing 3D static case solves with positive total Rz",
+      1 if sum(r[2] for r in exp_sres.reactions.values()) > 200.0 else 0, 1, 0)
+
+# 7. 3D Shell deck wheel load transfer & Spine eccentric torsion
+p_sh = default_project()
+p_sh.nodes.clear(); p_sh.elements.clear()
+p_sh.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True, True, True, False, False, False])
+p_sh.nodes[2] = Node(2, 4000.0, 0.0, 0.0, [False, True, True, False, False, False])
+p_sh.nodes[3] = Node(3, 4000.0, 4000.0, 0.0, [False, False, True, False, False, False])
+p_sh.nodes[4] = Node(4, 0.0, 4000.0, 0.0, [True, False, True, False, False, False])
+p_sh.elements[1] = Element(1, "shell", [1, 2, 3, 4], 1, 1, thickness=250.0, shell_type="ShellMITC4")
+tgt_sh = wheel_load_transfer(p_sh, (2000.0, 2000.0, 0.0), (1, 0, 0), (0, 1, 0), mode="auto")
+check("3D Shell wheel transfer mode == shell", 1 if tgt_sh.mode_used == "shell" else 0, 1, 0)
+check("3D Shell wheel transfer total Fz == -1.0 kN",
+      sum(v[2] for _nt, v in tgt_sh.nodal_loads), -1.0, 1e-6)
+# Spine eccentric torsion
+p_sp = default_project()
+p_sp.nodes.clear(); p_sp.elements.clear()
+p_sp.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_sp.nodes[2] = Node(2, 10000.0, 0.0, 0.0, [False, True, True, True, False, False])
+p_sp.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+tgt_sp = wheel_load_transfer(p_sp, (5000.0, 2000.0, 0.0), (1, 0, 0), (0, 1, 0), mode="spine_eccentric")
+check("Spine eccentric transfer creates torsional moment Mx = -2000 kN*mm",
+      sum(v[3] for _nt, v in tgt_sp.nodal_loads), -2000.0, 1e-6)
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

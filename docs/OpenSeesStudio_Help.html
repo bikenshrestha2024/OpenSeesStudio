@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
-<title>OpenSees Studio 1.0.31-alpha — User Manual</title>
+<title>OpenSees Studio 1.0.32-alpha — User Manual</title>
 <style>
   body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b;
           display: flex; min-height: 100vh; background: #f8fafc; }
@@ -36,8 +36,8 @@
 <body>
 <nav>
   <h1>OpenSees Studio</h1>
-  <div class="ver">User Manual &middot; 1.0.31-alpha</div>
-  <div class='cat'>Getting Started</div><ul><li><a href='#overview'>Overview &amp; 3D Viewport</a></li><li><a href='#shortcuts'>Keyboard Shortcuts</a></li></ul><div class='cat'>Geometry &amp; Modeling</div><ul><li><a href='#nodes'>Creating &amp; Editing Nodes</a></li><li><a href='#elements'>Elements &amp; Draw Mode</a></li><li><a href='#wizards'>Structure Wizards</a></li><li><a href='#meshing'>Meshing, Subdivide &amp; Intersect</a></li><li><a href='#modify'>Copy, Move, Mirror &amp; Model Tables</a></li></ul><div class='cat'>Properties</div><ul><li><a href='#materials'>Material Library &amp; Templates</a></li><li><a href='#sections'>Section Properties &amp; Add/Modify Section</a></li><li><a href='#section_props'>Section Property Pro Calculator</a></li></ul><div class='cat'>Boundary &amp; Devices</div><ul><li><a href='#supports'>Nodal Supports &amp; Restraints</a></li><li><a href='#springs_constraints'>Point Springs, Rigid Links &amp; EqualDOF</a></li><li><a href='#devices'>Bearings, Isolators &amp; Dampers</a></li></ul><div class='cat'>Loads &amp; Live Load</div><ul><li><a href='#load_cases'>Load Cases, Loads &amp; Combinations</a></li><li><a href='#live_load'>Bridge Live Load, Vehicles &amp; Lanes</a></li></ul><div class='cat'>Analysis</div><ul><li><a href='#static_modal'>Static Analysis, Modal &amp; Model Check</a></li><li><a href='#pushover'>Nonlinear Pushover &amp; Plastic Hinges</a></li><li><a href='#moment_curvature'>Moment-Curvature &amp; CSA S6-19 P-M-M Interaction</a></li><li><a href='#dynamic'>Time History &amp; Response Spectrum</a></li></ul><div class='cat'>Results &amp; Design</div><ul><li><a href='#results'>Results Tables, Diagrams &amp; Reactions</a></li><li><a href='#steel_design'>CSA S6-19 Section 10 Steel Design</a></li><li><a href='#aluminum_design'>CSA S6-19 Section 17 Aluminum Design</a></li><li><a href='#concrete_design'>CSA S6-19 Section 8 Reinforced Concrete Design</a></li><li><a href='#timber_design'>CSA S6-19 Section 9 Timber Design</a></li></ul><div class='cat'>Scripting &amp; Automation</div><ul><li><a href='#scripting'>Script Console, Tcl I/O &amp; MCP Server</a></li></ul>
+  <div class="ver">User Manual &middot; 1.0.32-alpha</div>
+  <div class='cat'>Getting Started</div><ul><li><a href='#overview'>Overview &amp; 3D Viewport</a></li><li><a href='#shortcuts'>Keyboard Shortcuts</a></li></ul><div class='cat'>Geometry &amp; Modeling</div><ul><li><a href='#nodes'>Creating &amp; Editing Nodes</a></li><li><a href='#elements'>Elements &amp; Draw Mode</a></li><li><a href='#wizards'>Structure Wizards</a></li><li><a href='#meshing'>Meshing, Subdivide &amp; Intersect</a></li><li><a href='#modify'>Copy, Move, Mirror &amp; Model Tables</a></li></ul><div class='cat'>Properties</div><ul><li><a href='#materials'>Material Library &amp; Templates</a></li><li><a href='#sections'>Section Properties &amp; Add/Modify Section</a></li><li><a href='#section_props'>Section Property Pro Calculator</a></li></ul><div class='cat'>Boundary &amp; Devices</div><ul><li><a href='#supports'>Nodal Supports &amp; Restraints</a></li><li><a href='#springs_constraints'>Point Springs, Rigid Links &amp; EqualDOF</a></li><li><a href='#devices'>Bearings, Isolators &amp; Dampers</a></li></ul><div class='cat'>Loads &amp; Live Load</div><ul><li><a href='#load_cases'>Load Cases, Loads &amp; Combinations</a></li><li><a href='#live_load'>Bridge Moving / Live Load, Vehicles &amp; 3D Lanes</a></li></ul><div class='cat'>Analysis</div><ul><li><a href='#static_modal'>Static Analysis, Modal &amp; Model Check</a></li><li><a href='#pushover'>Nonlinear Pushover &amp; Plastic Hinges</a></li><li><a href='#moment_curvature'>Moment-Curvature &amp; CSA S6-19 P-M-M Interaction</a></li><li><a href='#dynamic'>Time History &amp; Response Spectrum</a></li></ul><div class='cat'>Results &amp; Design</div><ul><li><a href='#results'>Results Tables, Diagrams &amp; Reactions</a></li><li><a href='#steel_design'>CSA S6-19 Section 10 Steel Design</a></li><li><a href='#aluminum_design'>CSA S6-19 Section 17 Aluminum Design</a></li><li><a href='#concrete_design'>CSA S6-19 Section 8 Reinforced Concrete Design</a></li><li><a href='#timber_design'>CSA S6-19 Section 9 Timber Design</a></li></ul><div class='cat'>Scripting &amp; Automation</div><ul><li><a href='#scripting'>Script Console, Tcl I/O &amp; MCP Server</a></li></ul>
   <div class="cat">External References</div>
   <ul>
     <li><a href="https://opensees.github.io/OpenSeesDocumentation/" target="_blank">OpenSees Documentation</a></li>
@@ -264,15 +264,28 @@
           <li><b>Load Combinations (K)</b>: Combine load cases with linear factors, or auto-generate
               CSA S6-19 ULS/SLS combinations inside the design dialogs.</li>
         </ul>
-        </section><section id='live_load'><div class='crumb'>Loads &amp; Live Load</div><h2>Bridge Live Load, Vehicles &amp; Lanes</h2>
-        <p>Use the <b>Load</b> tab to run CSA S6-19 moving-truck bridge live-load analyses:</p>
+        </section><section id='live_load'><div class='crumb'>Loads &amp; Live Load</div><h2>Bridge Moving / Live Load, Vehicles &amp; 3D Lanes</h2>
+        <p>Use the <b>Load &gt; Live load</b> ribbon group to open the guided 3-step
+        <b>Moving Load Manager</b> for CSA S6-19 bridge live-load analysis:</p>
         <ol>
-          <li><b>Vehicles</b>: Use built-in <b>CL-625</b> / <b>BCL-625</b> trucks or define custom
-              axle loads and spacings.</li>
-          <li><b>Lanes</b>: Define straight or multi-point traffic lanes from coordinates, selected
-              nodes, or an element chain, with optional lateral offset.</li>
-          <li><b>Live Load Case / Envelopes</b>: Sweeps the vehicle + lane UDL across the spans with
-              Dynamic Load Allowance (DLA) and plots max/min moment, shear, and reaction envelopes.</li>
+          <li><b>Step 1 — Vehicles</b>: Built-in <b>CL-625</b> (50/125/125/175/150 kN),
+              <b>BCL-625</b> (50/140/140/175/120 kN with 6.6–18.0 m variable spacing),
+              and <b>CL-800</b> (64/160/160/224/192 kN) presets plus a Custom vehicle editor
+              with live elevation and plan wheel-footprint diagrams, transverse wheel gauge
+              (1.80 m), clearance width (3.00 m), and accompanying lane load (0.80×truck + 9.0 kN/m).</li>
+          <li><b>Step 2 — Traffic Lanes</b>: Configure 3D lanes (straight, curved, or vertical
+              crest/sag profiles with superelevation), lane width, lateral eccentricity/offset,
+              wheel spacing, traffic direction (Both / Forward / Backward), and transverse
+              load distribution (Auto, Multi-Girder Lever Rule, Cross-Beam, Direct 3D Shell,
+              Single-Girder Eccentric Spine, or 1D Beam). Includes <b>Auto-Sort Selected Elements</b>
+              (even on branched grillages), one-click <b>Renumber Path</b>, and real-time 3D
+              viewport preview of the shaded lane ribbon and wheel tracks.</li>
+          <li><b>Step 3 — Moving Load Cases</b>: Combine vehicles, multiple lanes, scale factors,
+              min/max loaded lanes, CSA S6-19 Cl. 3.8.4.5 DLA (with Cl. 3.8.4.1(a) unfavorable
+              axle neglect and Cl. 3.8.4.5.4 0.70× wood reduction), and Table 3.6 Multi-Presence
+              Factors (1.00 / 0.90 / 0.80 / 0.70 / 0.60 / 0.55). Solve full 3D OpenSeesPy
+              envelopes across all girders, view 3D envelopes in the viewport, or export any
+              governing truck placement to a static OpenSees load case.</li>
         </ol>
         </section><section id='static_modal'><div class='crumb'>Analysis</div><h2>Static Analysis, Modal &amp; Model Check</h2>
         <ul>

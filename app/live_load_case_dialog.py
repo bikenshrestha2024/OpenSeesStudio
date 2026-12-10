@@ -230,7 +230,7 @@ class LiveLoadCaseDialog(BaseDialog):
             self.vehicle_diagram.set_axles([])
             return
         axles = [Axle(a, s) for a, s in vehicle.axles]
-        if vehicle.model in ("CL-625", "BCL-625"):
+        if vehicle.model in ("CL-625", "BCL-625", "CL-800"):
             axles = preset_axles(vehicle.model)
             self.vehicle_caption.setText(
                 f"{vehicle.name}: {vehicle.model} preset.")
@@ -261,7 +261,7 @@ class LiveLoadCaseDialog(BaseDialog):
         vehicle = self._vehicle()
         if vehicle is None:
             return []
-        if vehicle.model in ("CL-625", "BCL-625"):
+        if vehicle.model in ("CL-625", "BCL-625", "CL-800"):
             return preset_axles(vehicle.model)
         return [Axle(a, s) for a, s in vehicle.axles]
 

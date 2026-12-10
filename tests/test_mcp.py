@@ -505,6 +505,70 @@ async def main():
                   and r_std["designation"] == "W310x39"
                   and abs(r_std["A"] - 4940.0) < 1e-3)
 
+            print("== moving load 3D, vehicles & renumbering via MCP ==")
+            await call("project_new", {"title": "MCP Moving Load 3D"})
+            vehs = await call("list_vehicles")
+            check("list_vehicles includes CL-625, BCL-625, CL-800",
+                  any(v["model"] == "CL-625" for v in vehs)
+                  and any(v["model"] == "BCL-625" for v in vehs)
+                  and any(v["model"] == "CL-800" for v in vehs))
+            rv = await call("add_vehicle", {
+                "name": "Permit 2-Axle", "model": "Custom",
+                "axles": [[100.0, 5.0], [100.0, 0.0]], "wheel_gauge": 2000.0,
+            })
+            check("add_vehicle custom", rv["ok"] is True and rv["wheel_gauge"] == 2000.0)
+            r_cl800 = await call("live_load", {
+                "spans": [20.0], "truck_model": "CL-800",
+                "load_case": "truck", "dla_override": 0.25,
+                "wood_dla_reduction": True, "direction_mode": "forward",
+                "include_curves": False,
+            })
+            check("live_load CL-800 + wood DLA reduction",
+                  r_cl800["truck_model"] == "CL-800"
+                  and r_cl800["cases"]["truck"]["moment"]["max"] > 1000.0)
+
+            # Build 2-girder crest bridge for 3D moving load + renumbering
+            rn_b = await call("add_nodes", {"points": [
+                [0, 0, 0], [5000, 0, 300], [10000, 0, 0],
+                [0, 3000, 0], [5000, 3000, 300], [10000, 3000, 0],
+            ]})
+            b_nodes = rn_b["nodes"]
+            await call("assign_supports", {"tags": [b_nodes[0], b_nodes[3]],
+                                           "dofs": [True, True, True, False, False, False]})
+            await call("assign_supports", {"tags": [b_nodes[2], b_nodes[5]],
+                                           "dofs": [False, True, True, False, False, False]})
+            re_g1 = await call("add_elements", {"kind": "beam", "node_tags": [b_nodes[1], b_nodes[2]]})
+            re_g2 = await call("add_elements", {"kind": "beam", "node_tags": [b_nodes[0], b_nodes[1]]})
+            re_g3 = await call("add_elements", {"kind": "beam", "node_tags": [b_nodes[3], b_nodes[4]]})
+            re_g4 = await call("add_elements", {"kind": "beam", "node_tags": [b_nodes[4], b_nodes[5]]})
+            re_cb = await call("add_elements", {"kind": "beam", "node_tags": [b_nodes[1], b_nodes[4]]})
+            r_ren = await call("renumber_elements", {
+                "element_tags": [re_g1["elements"][0], re_g2["elements"][0], re_cb["elements"][0]],
+                "mode": "path", "start_tag": 10, "step": 1, "direction_axis": "+X",
+            })
+            check("renumber_elements path mode sorts collinear girder",
+                  r_ren["ok"] is True and r_ren["count"] == 2)
+            r_ln3 = await call("add_lane_from_elements", {
+                "name": "Deck Lane 1", "beam_tags": [10, 11],
+                "offset": 1500.0, "width": 3000.0, "wheel_spacing": 1800.0,
+                "direction_mode": "both", "distribution_mode": "auto",
+            })
+            check("add_lane_from_elements 3D fields",
+                  r_ln3["ok"] is True and r_ln3["width"] == 3000.0
+                  and r_ln3["distribution_mode"] == "auto")
+            r_ml3 = await call("run_moving_load_3d", {
+                "name": "MCP_3D_LL", "vehicle_tag": 1,
+                "lane_tags": [r_ln3["tag"]], "load_mode": "envelope",
+                "sweep_increment": 0.5,
+                "export_governing_component": "My",
+            })
+            check("run_moving_load_3d solves vertical-curve grillage & exports static case",
+                  r_ml3["ok"] is True and len(r_ml3["top_My_kNmm"]) >= 4
+                  and r_ml3["exported_static_case"] is not None)
+            r_st_gov = await call("run_static", {"scenario": r_ml3["exported_static_case"]})
+            check("exported governing moving-load static case runs in OpenSees",
+                  r_st_gov["max_disp_mm"] > 0.0)
+
             print()
             if FAILS:
                 print("FAILURES:", FAILS)

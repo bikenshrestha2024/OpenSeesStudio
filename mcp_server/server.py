@@ -51,16 +51,17 @@ from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 
 from app import (groundmotion, hinge_catalog, live_load as live_load_engine,
                  meshing, moment_curvature as moment_curvature_engine, opsgen,
-                 tcl, wizards)
+                 renumber as renumber_engine, tcl, wizards)
 from app import (aluminum_design, concrete_design, section_property,
                  steel_design, timber_design)
-from app.model import (BRICK_KINDS, BoundaryConstraint, Element, ElementLoad,  # noqa: E402
-                       GroundMotionRecord, HingeDefinition, Lane, LoadCase,
-                       LoadCombination, Material, NodalLoad, Node, Project,
-                       ResponseSpectrumCase, SHELL_QUAD_TYPES, SHELL_TRI_TYPES,
-                       SHELL_TYPES, SOLID_KINDS, Section,
-                       SpringSupport, TET_KINDS, TimeHistoryCase,
-                       default_project, flip_solid_nodes)
+from app.model import (BRICK_KINDS, BoundaryConstraint, CSA_S6_19_MPF, Element,  # noqa: E402
+                       ElementLoad, GroundMotionRecord, HingeDefinition, Lane,
+                       LiveLoadCase, LiveLoadSubCase, LoadCase, LoadCombination,
+                       Material, NodalLoad, Node, Project, ResponseSpectrumCase,
+                       SHELL_QUAD_TYPES, SHELL_TRI_TYPES, SHELL_TYPES,
+                       SOLID_KINDS, Section, SpringSupport, TET_KINDS,
+                       TimeHistoryCase, Vehicle, default_project,
+                       flip_solid_nodes)
 from mcp_server.gui import GuiClient  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -1648,11 +1649,139 @@ def delete_constraint(tag: int) -> dict:
 
 @server.tool()
 @_locked
-def add_lane(name: str, start: List[float], end: List[float],
-             offset: float = 0.0, width: float = 0.0) -> dict:
-    """Define a straight traffic lane from start/end points (mm).
+def renumber_elements(element_tags: Optional[List[int]] = None,
+                      mode: str = "axes",
+                      start_tag: int = 1,
+                      step: int = 1,
+                      axes: Optional[List[str]] = None,
+                      direction_axis: str = "+X") -> dict:
+    """Sequentially renumber elements by coordinate axes or along a connected path.
 
-    offset is the lateral shift in mm, positive to the left of start -> end.
+    mode='axes' sorts by primary/secondary/tertiary axes (e.g. ['+X', '+Y', '+Z']).
+    mode='path' traces a connected collinear frame path along direction_axis
+    (handles branched grillages cleanly). All element loads, hinges, lanes, and
+    groups are remapped atomically.
+    """
+    p = _p()
+    tags = ([int(t) for t in element_tags] if element_tags
+            else sorted(p.elements.keys()))
+    if not tags:
+        raise ValueError("No elements to renumber.")
+    if str(mode).lower() == "path":
+        path = renumber_engine.sort_element_path(p, tags, axis=str(direction_axis))
+        if path is None or not path.get("element_tags"):
+            raise ValueError("Could not trace a continuous element path.")
+        ordered = path["element_tags"]
+    else:
+        ax = tuple(axes) if (axes and len(axes) == 3) else ("+X", "+Y", "+Z")
+        ordered = renumber_engine.sort_elements_by_axes(p, tags, axes=ax)
+    mapping = renumber_engine.renumber_elements(
+        p, ordered, start_tag=int(start_tag), step=int(step))
+    _changed(f"renumber {len(ordered)} elements")
+    return {"ok": True, "count": len(ordered), "ordered": ordered,
+            "mapping": {str(k): v for k, v in mapping.items()}}
+
+
+@server.tool()
+@_locked
+def renumber_nodes(node_tags: Optional[List[int]] = None,
+                   start_tag: int = 1,
+                   step: int = 1,
+                   axes: Optional[List[str]] = None) -> dict:
+    """Sequentially renumber nodes by coordinate axes (e.g. ['+X', '+Y', '+Z']).
+
+    All elements, nodal loads, springs, constraints, groups, and pushover control
+    nodes are remapped atomically.
+    """
+    p = _p()
+    tags = ([int(t) for t in node_tags] if node_tags
+            else sorted(p.nodes.keys()))
+    if not tags:
+        raise ValueError("No nodes to renumber.")
+    ax = tuple(axes) if (axes and len(axes) == 3) else ("+X", "+Y", "+Z")
+    ordered = renumber_engine.sort_nodes_by_axes(p, tags, axes=ax)
+    mapping = renumber_engine.renumber_nodes(
+        p, ordered, start_tag=int(start_tag), step=int(step))
+    _changed(f"renumber {len(ordered)} nodes")
+    return {"ok": True, "count": len(ordered), "ordered": ordered,
+            "mapping": {str(k): v for k, v in mapping.items()}}
+
+
+@server.tool()
+@_locked
+def list_vehicles() -> List[dict]:
+    """List saved moving-load vehicle definitions (CL-625, BCL-625, CL-800, Custom)."""
+    return [v.to_dict() for v in sorted(_p().vehicles.values(),
+                                        key=lambda v: v.tag)]
+
+
+@server.tool()
+@_locked
+def add_vehicle(name: str, model: str = "Custom",
+                axles: Optional[List[List[float]]] = None,
+                wheel_gauge: float = 1800.0,
+                clearance_width: float = 3000.0,
+                lane_udl: float = 9.0,
+                lane_truck_factor: float = 0.80,
+                bcl_subdivision: float = 1.0,
+                variable_axle: Optional[int] = None,
+                variable_min: float = 6.6,
+                variable_max: float = 18.0) -> dict:
+    """Add a moving-load vehicle (CL-625, BCL-625, CL-800 preset or Custom axles)."""
+    p = _p()
+    m = str(model or "Custom")
+    if m in live_load_engine.VEHICLE_PRESETS:
+        ax_list = [(a.load, a.spacing) for a in live_load_engine.preset_axles(m)]
+        if m == "BCL-625" and variable_axle is None:
+            variable_axle = 2
+    else:
+        if not axles:
+            raise ValueError("Custom vehicles require axles as [[load_kN, spacing_m], ...].")
+        ax_list = [(float(pair[0]), float(pair[1])) for pair in axles]
+    tag = p.next_vehicle()
+    veh = Vehicle(
+        tag=tag, name=str(name or m), model=m, axles=ax_list,
+        bcl_subdivision=float(bcl_subdivision),
+        wheel_gauge=float(wheel_gauge),
+        clearance_width=float(clearance_width),
+        lane_udl=float(lane_udl),
+        lane_truck_factor=float(lane_truck_factor),
+        variable_axle=None if variable_axle is None else int(variable_axle),
+        variable_min=float(variable_min),
+        variable_max=float(variable_max),
+    )
+    p.vehicles[tag] = veh
+    _changed(f"add vehicle {tag}")
+    return {"ok": True, **veh.to_dict()}
+
+
+@server.tool()
+@_locked
+def delete_vehicle(tag: int) -> dict:
+    """Delete a saved moving-load vehicle."""
+    if int(tag) not in _p().vehicles:
+        raise ValueError(f"Unknown vehicle {tag}.")
+    _p().vehicles.pop(int(tag), None)
+    _changed(f"delete vehicle {tag}")
+    return {"ok": True}
+
+
+@server.tool()
+@_locked
+def add_lane(name: str, start: List[float], end: List[float],
+             offset: float = 0.0, width: float = 3000.0,
+             wheel_spacing: float = 1800.0,
+             direction_mode: str = "both",
+             distribution_mode: str = "auto",
+             superelevation: float = 0.0,
+             distribution_elements: Optional[List[int]] = None) -> dict:
+    """Define a straight 3D traffic lane from start/end points (mm).
+
+    offset is the lateral shift in mm (+ left of start -> end).
+    width (mm, default 3000), wheel_spacing (mm, default 1800),
+    direction_mode ('both' | 'forward' | 'backward'),
+    distribution_mode ('auto' | 'lever_rule' | 'cross_beam' | 'direct_3d' |
+    'spine_eccentric' | '1d_beam'), superelevation (fraction, e.g. 0.02 = 2%).
     """
     p = _p()
     if len(start) != 3 or len(end) != 3:
@@ -1663,8 +1792,15 @@ def add_lane(name: str, start: List[float], end: List[float],
         raise ValueError("Lane coordinates must be finite.")
     if (sum((a - b) ** 2 for a, b in zip(s, e))) ** 0.5 <= 1e-6:
         raise ValueError("Lane start and end must be different points.")
-    lane = Lane(p.next_lane(), name or "Lane", s, e,
-                float(offset), float(width))
+    lane = Lane(
+        p.next_lane(), name or "Lane", s, e,
+        float(offset), float(width),
+        wheel_spacing=float(wheel_spacing),
+        direction_mode=str(direction_mode or "both"),
+        distribution_mode=str(distribution_mode or "auto"),
+        distribution_elements=[int(t) for t in (distribution_elements or [])],
+        superelevation=float(superelevation),
+    )
     p.lanes[lane.tag] = lane
     _changed(f"add traffic lane {lane.tag}")
     return {"ok": True, **lane.to_dict()}
@@ -1674,23 +1810,34 @@ def add_lane(name: str, start: List[float], end: List[float],
 @_locked
 def add_lane_from_elements(name: str, beam_tags: List[int],
                            offset: float = 0.0,
-                           reverse: bool = False) -> dict:
-    """Define a lane from a selected single beam-element chain.
-
-    The element tags must form one continuous line; the lane direction is the
-    chain order, optionally reversed.
+                           reverse: bool = False,
+                           width: float = 3000.0,
+                           wheel_spacing: float = 1800.0,
+                           direction_mode: str = "both",
+                           distribution_mode: str = "auto",
+                           superelevation: float = 0.0,
+                           direction_axis: str = "auto") -> dict:
+    """Define a 3D traffic lane from selected beam elements (handles vertical
+    curves and branched grillages via collinear path sorting).
     """
     p = _p()
-    geometry = live_load_engine.chain_geometry(p, [int(t) for t in beam_tags])
+    geometry = live_load_engine.chain_geometry(
+        p, [int(t) for t in beam_tags], direction_axis=str(direction_axis))
     if geometry is None:
-        raise ValueError("beam_tags must form a single continuous beam line.")
+        raise ValueError("beam_tags must form a continuous beam line.")
     points = [tuple(pt[1]) for pt in geometry["points"]]
     elements = [int(t) for t in geometry["element_tags"]]
     if reverse:
         points.reverse()
         elements.reverse()
-    lane = Lane(p.next_lane(), name or "Lane", points[0], points[-1],
-                float(offset), 0.0, points, elements)
+    lane = Lane(
+        p.next_lane(), name or "Lane", points[0], points[-1],
+        float(offset), float(width), points, elements,
+        wheel_spacing=float(wheel_spacing),
+        direction_mode=str(direction_mode or "both"),
+        distribution_mode=str(distribution_mode or "auto"),
+        superelevation=float(superelevation),
+    )
     p.lanes[lane.tag] = lane
     _changed(f"add traffic lane {lane.tag} from elements")
     return {"ok": True, **lane.to_dict()}
@@ -1710,7 +1857,12 @@ def update_lane(tag: int, name: Optional[str] = None,
                 start: Optional[List[float]] = None,
                 end: Optional[List[float]] = None,
                 offset: Optional[float] = None,
-                width: Optional[float] = None) -> dict:
+                width: Optional[float] = None,
+                wheel_spacing: Optional[float] = None,
+                direction_mode: Optional[str] = None,
+                distribution_mode: Optional[str] = None,
+                superelevation: Optional[float] = None,
+                distribution_elements: Optional[List[int]] = None) -> dict:
     """Update a traffic lane. Omitted fields keep their current values."""
     p = _p()
     lane = p.lanes.get(int(tag))
@@ -1730,6 +1882,16 @@ def update_lane(tag: int, name: Optional[str] = None,
         lane.offset = float(offset)
     if width is not None:
         lane.width = float(width)
+    if wheel_spacing is not None:
+        lane.wheel_spacing = float(wheel_spacing)
+    if direction_mode is not None:
+        lane.direction_mode = str(direction_mode)
+    if distribution_mode is not None:
+        lane.distribution_mode = str(distribution_mode)
+    if superelevation is not None:
+        lane.superelevation = float(superelevation)
+    if distribution_elements is not None:
+        lane.distribution_elements = [int(t) for t in distribution_elements]
     if lane.length <= 1e-6:
         raise ValueError("Lane start and end must be different points.")
     _changed(f"update traffic lane {tag}")
@@ -2374,17 +2536,19 @@ def live_load(spans: Optional[List[float]] = None,
               lane_offset: float = 0.0,
               lane_tag: Optional[int] = None,
               beam_tags: Optional[List[int]] = None,
+              direction_mode: str = "both",
+              wood_dla_reduction: bool = False,
               include_curves: bool = True,
               include_influence: bool = False) -> dict:
-    """Bridge moving-truck and lane-load envelopes and influence lines.
+    """Bridge moving-truck and lane-load envelopes and influence lines (1D continuous beam).
 
+    truck_model supports 'CL-625', 'BCL-625', 'CL-800', or 'Custom'.
     spans are continuous-beam span lengths in m.  axles are [load_kN, spacing_m]
     pairs and are used when truck_model='Custom'.  E_GPa and I_m4 define the
     constant beam section.  beam_tags optionally imports spans and mean E/I
     from selected beam elements; spans then default to the detected spans.
-    dla_override is a fraction (0.25 = 25%) or null for auto selected-axle DLA.
-    Envelope curves are returned as [x, max, min] because the analyser is an
-    envelope engine, not a time-history vehicle run.
+    dla_override is a fraction (0.25 = 25%) or null for auto selected-axle DLA
+    (CSA S6-19 Cl. 3.8.4.5 with Cl. 3.8.4.1(a) unfavorable axle neglect).
     """
     beam_note = ""
     lane_note = ""
@@ -2435,7 +2599,9 @@ def live_load(spans: Optional[List[float]] = None,
         bcl_subdivision=float(bcl_subdivision),
         lane_start=(None if lane_start is None else float(lane_start)),
         lane_end=(None if lane_end is None else float(lane_end)),
-        lane_offset=float(lane_offset))
+        lane_offset=float(lane_offset),
+        direction_mode=str(direction_mode or "both"),
+        wood_dla_reduction=bool(wood_dla_reduction))
     result = live_load_engine.analyze(span_objects, axle_objects, config)
 
     # Resolve 3D chain path for GUI envelope overlay.
@@ -2546,6 +2712,106 @@ def live_load(spans: Optional[List[float]] = None,
             key: [[float(x), float(value)] for x, value in points]
             for key, points in result.influence.items()}
     return out
+
+
+@server.tool()
+@_locked
+def run_moving_load_3d(
+    name: str = "LL_3D",
+    vehicle_tag: int = 1,
+    lane_tags: Optional[List[int]] = None,
+    subcases: Optional[List[dict]] = None,
+    load_mode: str = "envelope",
+    dla_override: Optional[float] = None,
+    dla_multiplier: float = 1.0,
+    wood_dla_reduction: bool = False,
+    mpf_table: Optional[List[float]] = None,
+    scale_factor: float = 1.0,
+    sweep_increment: float = 0.5,
+    export_governing_component: Optional[str] = None,
+    export_governing_elem: Optional[int] = None,
+    export_governing_extreme: str = "max",
+    top_n: int = 20,
+) -> dict:
+    """Run full 3D OpenSeesPy moving-load analysis with transverse distribution
+    (shell / lever rule / cross-beam / eccentric spine) and vertical curves.
+
+    Uses CSA S6-19 Table 3.6 Multi-Presence Factors (mpf_table) and Cl. 3.8.4.5
+    DLA with Cl. 3.8.4.1(a) unfavorable axle neglect. Optionally exports a
+    governing truck placement as a static OpenSees load case when
+    export_governing_component (e.g. 'My', 'Vz') is provided.
+    """
+    p = _p()
+    scs: List[LiveLoadSubCase] = []
+    if subcases:
+        for sc in subcases:
+            scs.append(LiveLoadSubCase.from_dict(sc))
+    else:
+        ltags = ([int(t) for t in lane_tags] if lane_tags
+                 else sorted(p.lanes.keys()))
+        if not ltags:
+            raise ValueError("Define at least one traffic lane first.")
+        scs = [LiveLoadSubCase(int(vehicle_tag), ltags, 1.0, 1, len(ltags))]
+
+    case = LiveLoadCase(
+        name=str(name or "LL_3D"),
+        vehicle_tag=scs[0].vehicle_tag,
+        lane_tag=scs[0].lane_tags[0] if scs[0].lane_tags else 0,
+        dla_override=(None if dla_override is None else float(dla_override)),
+        dla_multiplier=float(dla_multiplier),
+        subcases=scs,
+        mpf_table=([float(v) for v in mpf_table] if mpf_table
+                   else list(CSA_S6_19_MPF)),
+        load_mode=str(load_mode or "envelope"),
+        scale_factor=float(scale_factor),
+        solver_mode="3d_opensees",
+        sweep_increment=float(sweep_increment),
+        wood_dla_reduction=bool(wood_dla_reduction),
+    )
+    p.live_load_cases[case.name] = case
+    res = live_load_engine.analyze_3d_moving_load(p, case)
+
+    exported_case = None
+    if export_governing_component:
+        exported_case = live_load_engine.export_governing_static_case(
+            p, res,
+            elem_tag=(None if export_governing_elem is None
+                      else int(export_governing_elem)),
+            component=str(export_governing_component),
+            extreme=str(export_governing_extreme or "max"),
+        )
+        _changed(f"3D moving load {case.name} + exported {exported_case}")
+    else:
+        _changed(f"3D moving load {case.name}")
+
+    def _top(comp: str) -> List[dict]:
+        rows = res.envelope_summary_rows(comp)[:max(1, int(top_n))]
+        return [
+            {
+                "elem": r["elem"],
+                "max": r["max"],
+                "min": r["min"],
+                "abs_peak": r["abs_peak"],
+                "gov_max": r["gov_max"],
+                "gov_min": r["gov_min"],
+            }
+            for r in rows
+        ]
+
+    return {
+        "ok": True,
+        "case_name": res.case_name,
+        "summary": res.summary(),
+        "max_disp_mm": res.max_disp,
+        "lanes": res.lane_summaries,
+        "top_My_kNmm": _top("My"),
+        "top_Vz_kN": _top("Vz"),
+        "top_Mx_kNmm": _top("Mx"),
+        "reactions_max": {str(k): v for k, v in res.reaction_max.items()},
+        "reactions_min": {str(k): v for k, v in res.reaction_min.items()},
+        "exported_static_case": exported_case,
+        "units": {"length": "mm", "force": "kN", "moment": "kN*mm"},
+    }
 
 
 # --------------------------------------------------------------------------- #
