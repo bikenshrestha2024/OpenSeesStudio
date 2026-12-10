@@ -6,8 +6,8 @@
 
 **Modern 3D graphical modeler, structural analysis GUI, and AI-ready MCP server for OpenSees**
 
-[![Latest Alpha](https://img.shields.io/github/v/release/sumonrh/OpenSeesStudio?include_prereleases&label=release&color=0f6fb8&sort=semver)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.33-alpha)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.33-alpha)
+[![Latest Alpha](https://img.shields.io/github/v/release/sumonrh/OpenSeesStudio?include_prereleases&label=release&color=0f6fb8&sort=semver)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.34-alpha)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078d4)](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.34-alpha)
 [![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt%206)-41cd52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![MCP](https://img.shields.io/badge/MCP-113%20Tools-7c5cbf)](#mcp-server-ai-agents)
@@ -25,8 +25,8 @@
 > **Research & educational use only (Early Alpha).** OpenSees Studio is under active development and results are **not fully verified**. Do not use it for commercial engineering work, structural design decisions, or any application involving public safety. Independently verify all outputs before use. See [`DISCLAIMER.md`](DISCLAIMER.md).
 
 > [!NOTE]
-> **Latest release: `v1.0.33-alpha`** — Integrates **Moving Load Analysis** into the global **Run Analysis** dialog (background child-process execution), streamlines the **Moving Load Manager** (empty initial vehicle list with **Add Vehicle**, cleaner Auto/Manual DLA controls with unified Multiplier *d*, and dedicated case definition), alongside full 3D OpenSeesPy transverse load distribution, 3D vertical curves/superelevation, CSA S6-19 CL-625/BCL-625/CL-800 presets, Element & Node Renumbering, and 113 MCP tools.
-> [**Download `OpenSeesStudio-1.0.33-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.33-alpha)
+> **Latest release: `v1.0.34-alpha`** — Integrates **Moving Load Analysis** into the global **Run Analysis** dialog (background child-process execution), streamlines the **Moving Load Manager** (empty initial vehicle list with **Add Vehicle**, cleaner Auto/Manual DLA controls with unified Multiplier *d*, and dedicated case definition), alongside full 3D OpenSeesPy transverse load distribution, 3D vertical curves/superelevation, CSA S6-19 CL-625/BCL-625/CL-800 presets, Element & Node Renumbering, and 113 MCP tools.
+> [**Download `OpenSeesStudio-1.0.34-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.34-alpha)
 
 ---
 
@@ -63,9 +63,9 @@
 
 ## Install on Windows
 
-[**Download the latest alpha installer (`v1.0.33-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.33-alpha)
+[**Download the latest alpha installer (`v1.0.34-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.34-alpha)
 
-1. Open the release link above and download **`OpenSeesStudio-1.0.33-alpha-Setup.exe`** under **Assets** (not the source archives).
+1. Open the release link above and download **`OpenSeesStudio-1.0.34-alpha-Setup.exe`** under **Assets** (not the source archives).
 2. Run the downloaded installer from your **Downloads** folder.
 3. If Windows SmartScreen displays *"Windows protected your PC"*, click **More info → Run anyway** (alpha builds are not yet code-signed).
 4. Follow the installer wizard and launch **OpenSees Studio** from the Start menu or desktop shortcut.
@@ -252,7 +252,7 @@ py -3.12 -m venv .venv
 <summary>Code signing & Project layout</summary>
 
 ### Optional Code Signing
-Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.33-alpha-Setup.exe`.
+Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.34-alpha-Setup.exe`.
 
 ### Project Layout
 ```text

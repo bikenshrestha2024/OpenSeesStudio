@@ -300,11 +300,8 @@ class MovingLoadDialog(BaseDialog):
         left.addWidget(self.veh_table, 1)
 
         btn_row = QHBoxLayout()
-        b_new = QPushButton("New")
-        b_new.clicked.connect(self._veh_new)
         b_del = QPushButton("Delete")
         b_del.clicked.connect(self._veh_delete)
-        btn_row.addWidget(b_new)
         btn_row.addWidget(b_del)
         btn_row.addStretch(1)
         left.addLayout(btn_row)
@@ -446,21 +443,6 @@ class MovingLoadDialog(BaseDialog):
         self._veh_loading = False
         self._veh_sync_controls()
 
-    def _veh_add_preset(self, model_name: str) -> None:
-        tag = max(self.vehicles, default=0) + 1
-        axles = [(a.load, a.spacing) for a in preset_axles(model_name)]
-        va = 2 if model_name == "BCL-625" else None
-        self.vehicles[tag] = Vehicle(
-            tag=tag, name=model_name, model=model_name, axles=axles,
-            bcl_subdivision=1.0, wheel_gauge=1800.0, clearance_width=3000.0,
-            lane_udl=9.0, lane_truck_factor=0.80,
-            variable_axle=va, variable_min=6.6, variable_max=18.0,
-        )
-        self._cur_veh_tag = tag
-        self._veh_refresh_table()
-        self._veh_load(tag)
-        self._case_refresh_lists()
-
     def _veh_delete(self) -> None:
         if self._cur_veh_tag not in self.vehicles:
             return
@@ -564,8 +546,11 @@ class MovingLoadDialog(BaseDialog):
         if not axles:
             QMessageBox.warning(self, "Vehicles", "Add at least one axle.")
             return
-        tag = (self._cur_veh_tag if self._cur_veh_tag in self.vehicles
-               else max(self.vehicles, default=0) + 1)
+        existing = self.vehicles.get(self._cur_veh_tag) if self._cur_veh_tag is not None else None
+        if existing is not None and existing.name == name:
+            tag = self._cur_veh_tag
+        else:
+            tag = max(self.vehicles, default=0) + 1
         self.vehicles[tag] = Vehicle(
             tag=tag,
             name=name,

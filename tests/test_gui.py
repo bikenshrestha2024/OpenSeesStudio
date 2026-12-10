@@ -2220,7 +2220,7 @@ check("RenumberDialog builds preview rows", rdlg.preview_table.rowCount() >= 2)
 check("Context-aware help resolves RenumberDialog -> modify",
       resolve_help_topic(rdlg, win)[0] == "modify")
 rdlg.close()
-ml_vp = Viewport()
+ml_vp = Viewport(win)
 ml_vp.set_project(p_ml)
 mld = MovingLoadDialog(p_ml, selected_elements=[1, 2, 5], viewport=ml_vp, initial_step=0, parent=win)
 check("MovingLoadDialog has 3 guided steps", mld.tabs.count() == 3)
@@ -2251,6 +2251,7 @@ mld._sc_add()
 mld._case_save()
 mld._sync_working_data_to_project()
 mld.close()
+mld.deleteLater()
 check("MovingLoadDialog clears viewport preview on close", ml_vp.lane_preview is None)
 
 from app.runcontrol import RunControlDialog  # noqa: E402
@@ -2258,7 +2259,10 @@ rc_dlg = RunControlDialog(p_ml, "DL", win)
 check("RunControlDialog enables Moving load analysis when case exists",
       "moving_load" in rc_dlg.selected() and rc_dlg.moving_load_case() != "")
 rc_dlg.close()
+rc_dlg.deleteLater()
 ml_vp.deleteLater()
+del rdlg, mld, rc_dlg, ml_vp
+app.processEvents()
 
 print()
 if FAILS:
